@@ -3643,8 +3643,7 @@ pub enum GridPlace {
 impl GridPlace {
     pub fn floor(self) -> f32 {
         match self {
-            GridPlace::Fixed => crate::sidebar::TILES_TO_LIST,
-            GridPlace::Scrolling => 0.0,
+            GridPlace::Fixed | GridPlace::Scrolling => crate::sidebar::TILES_TO_LIST,
         }
     }
 

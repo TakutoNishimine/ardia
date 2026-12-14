@@ -918,15 +918,7 @@ fn native_rows(
         ))
         .children(active_glide)
         .when(pinned_rows, |this| {
-            this.child(
-                div()
-                    .when(tiles_above == Some(false), |this| {
-                        this.mt(px(TILES_TO_LIST))
-                    })
-                    .flex()
-                    .flex_col()
-                    .children(pinned),
-            )
+            this.child(div().flex().flex_col().children(pinned))
         })
         .when(!pinned_end_inside, |this| this.child(drag::pinned_tail(c)))
         .when(show_divider, |this| {
@@ -1300,6 +1292,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
                                         scrolling,
                                         || tile_grid(c, profile, inner, drag::GridPlace::Scrolling),
                                     ))
+                                    .child(div().flex_none().h(px(TILES_TO_LIST)))
                                 })
                                 .child(crate::window::parts::inline_while(scrolling, || {
                                     rows(
