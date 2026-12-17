@@ -12,6 +12,7 @@ use crate::primitives::theme_bridge::{
 use crate::scale::px;
 use crate::window::backdrop_fallback::{PanelFallback, panel_element};
 use crate::window::layout::Rect;
+use crate::window::place_at::PlaceAt;
 
 pub const PANEL_SHADOW_Y: f32 = 6.0;
 pub const PANEL_SHADOW_RADIUS: f32 = 20.0;
@@ -42,6 +43,13 @@ impl SidebarBackdrop {
             keep_active: false,
             painted: None,
         }
+    }
+
+    fn sidebar_tint(mut self, glass: bool) -> Self {
+        if glass {
+            self.treatment.base_tint.a = crate::primitives::glass::GlassRole::Sidebar.opacity();
+        }
+        self
     }
 
     pub fn keep_active(mut self, keep: bool) -> Self {
@@ -92,6 +100,34 @@ pub fn panel_rim(look: &Look, radius: f32) -> Div {
         .border_color(hsla(look.surface().theme.roles.panel_border))
 }
 
+pub(crate) fn hover_card_surface(
+    panel: gpui::Stateful<gpui::Div>,
+    look: &crate::look::Look,
+    window: [f32; 2],
+    frame: crate::window::layout::Rect,
+    painted: Option<PanelFallback>,
+    body: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
+    use crate::sidebar::hover_card::PANEL_RADIUS;
+    let panel = panel.relative().w(px(frame.w)).rounded(px(PANEL_RADIUS));
+    if look.glass {
+        return crate::primitives::glass::glass_surface_on(
+            panel,
+            crate::primitives::glass::GlassRole::Popover,
+            look.p.glass_panel_tint,
+        )
+        .child(body);
+    }
+    panel
+        .shadow(panel_shadow(look))
+        .child(
+            SidebarBackdrop::new("hover-card-backdrop", look, window, frame, PANEL_RADIUS)
+                .painted(painted),
+        )
+        .child(body)
+        .child(panel_rim(look, PANEL_RADIUS))
+}
+
 pub struct FloatingCard {
     pub backdrop_id: &'static str,
     pub window: [f32; 2],
@@ -116,17 +152,14 @@ pub fn floating_card(
         painted,
     } = card;
     shell
-        .absolute()
-        .left(px(rect.x))
-        .top(px(rect.y))
-        .w(px(rect.w))
-        .h(px(rect.h))
+        .place_at(rect)
         .rounded(px(radius))
         .occlude()
         .child(crate::content::web_slot::page_hole(radius))
         .shadow(panel_shadow(look))
         .child(
             SidebarBackdrop::new(backdrop_id, look, window, rect, radius)
+                .sidebar_tint(look.glass)
                 .keep_active(keep_active)
                 .painted(painted),
         )

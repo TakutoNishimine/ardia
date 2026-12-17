@@ -140,7 +140,7 @@ mod mac {
     #[test]
     fn the_menu_fits_a_logo_without_stretching_it() {
         let mut item = NativeMenuItem::new("extension:reader", "Reader", "puzzlepiece.extension");
-        item.image = ardia_ui::primitives::favicon::decode_data_uri(
+        item.image = ardia_ui::primitives::favicon::encoded_data_uri(
             "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='16'><rect width='32' height='16' fill='blue'/></svg>",
         );
         let image = menu_image(&item).expect("menu image");
@@ -231,7 +231,11 @@ mod mac {
         }
     }
 
-    pub fn popup(items: &[NativeMenuItem], answer: Box<dyn FnOnce(Option<String>) + Send>) {
+    pub fn popup(
+        items: &[NativeMenuItem],
+        bounds: Option<gpui::Bounds<gpui::Pixels>>,
+        answer: Box<dyn FnOnce(Option<String>) + Send>,
+    ) {
         let Some(mtm) = MainThreadMarker::new() else {
             answer(None);
             return;
@@ -241,8 +245,11 @@ mod mac {
         let menu = build(items, &mut ids, &choice, mtm);
         CHOSEN.with(|chosen| chosen.set(-1));
         let token = crate::counted::token();
-        let location = NSEvent::mouseLocation();
-        menu.popUpMenuPositioningItem_atLocation_inView(None, location, None);
+        if let Some(bounds) = bounds {
+            gpui_macos::present_popup(&menu, bounds, items.iter().position(|item| item.checked));
+        } else {
+            menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+        }
         let on_close = CHOSEN.with(Cell::get);
         super::after_menu_actions(
             move |read| crate::counted::main_queue::later_under(token, Duration::ZERO, read),
@@ -329,13 +336,21 @@ pub fn after_menu_actions(
 }
 
 #[cfg(target_os = "macos")]
-pub fn popup_menu(items: &[NativeMenuItem], answer: Box<dyn FnOnce(Option<String>) + Send>) {
-    mac::popup(items, answer)
+pub fn popup_menu(
+    items: &[NativeMenuItem],
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    answer: Box<dyn FnOnce(Option<String>) + Send>,
+) {
+    mac::popup(items, bounds, answer)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn popup_menu(items: &[NativeMenuItem], answer: Box<dyn FnOnce(Option<String>) + Send>) {
-    let _ = items;
+pub fn popup_menu(
+    items: &[NativeMenuItem],
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    answer: Box<dyn FnOnce(Option<String>) + Send>,
+) {
+    let _ = (items, bounds);
     answer(None);
 }
 

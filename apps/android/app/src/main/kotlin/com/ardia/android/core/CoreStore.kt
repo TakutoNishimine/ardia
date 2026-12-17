@@ -7,13 +7,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ardia.mobile.Bookmarks
 import com.ardia.mobile.ArchiveCursor
+import com.ardia.mobile.CancelToken
 import com.ardia.mobile.Core
 import com.ardia.mobile.CoreConfig
 import com.ardia.mobile.CoreEvent
@@ -22,13 +26,18 @@ import com.ardia.mobile.Downloads
 import com.ardia.mobile.History
 import com.ardia.mobile.LogLevel
 import com.ardia.mobile.Omnibox
+import com.ardia.mobile.ReadingList
 import com.ardia.mobile.SearchConfig
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import com.ardia.mobile.Settings
 import com.ardia.mobile.Space
 import com.ardia.mobile.StorageCode
+import com.ardia.mobile.SuggestOptions
+import com.ardia.mobile.SuggestResult
 import com.ardia.mobile.TabAction
+import com.ardia.mobile.TabGroup
+import com.ardia.mobile.TabGroups
 import com.ardia.mobile.Tabs
 import com.ardia.mobile.TabsChange
 import com.ardia.mobile.TabsSnapshot
@@ -37,10 +46,11 @@ import com.ardia.mobile.setLogger
 import com.ardia.mobile.kit.LogcatCoreLogger
 import java.io.File
 
-class CoreStore private constructor(
+class CoreStore internal constructor(
     val core: Core,
     private val scope: CoroutineScope,
     val expoUpgrade: ExpoUpgradeReport,
+    private val tabsCache: TabsSnapshotCache = TabsSnapshotCache(core.tabs()),
 ) {
     val tabs: Tabs = core.tabs()
     val history: History = core.history()
@@ -48,10 +58,15 @@ class CoreStore private constructor(
     val downloads: Downloads = core.downloads()
     val settings: Settings = core.settings()
     val omnibox: Omnibox = core.omnibox()
+    val readingList: ReadingList = core.readingList()
+    val tabGroups: TabGroups = core.tabGroups()
     val version: String = coreVersion()
 
-    private val snapshotState = MutableStateFlow(tabs.snapshot())
+    private val snapshotState = MutableStateFlow(tabsCache.current())
     val snapshot: StateFlow<TabsSnapshot> = snapshotState.asStateFlow()
+
+    private val groupState = MutableStateFlow(readGroups())
+    val groups: StateFlow<List<TabGroup>> = groupState.asStateFlow()
 
     private val explicitState = MutableStateFlow<Set<SettingKey>>(emptySet())
     val explicitSettings: StateFlow<Set<SettingKey>> = explicitState.asStateFlow()
@@ -70,6 +85,13 @@ class CoreStore private constructor(
     private val downloadState = MutableStateFlow(0L)
     val downloadRevision: StateFlow<Long> = downloadState.asStateFlow()
 
+    private val readingState = MutableStateFlow(0L)
+    val readingRevision: StateFlow<Long> = readingState.asStateFlow()
+
+    fun noteReadingListChanged() {
+        readingState.value += 1
+    }
+
     private val problemState = MutableStateFlow<StorageCode?>(null)
     val storageProblem: StateFlow<StorageCode?> = problemState.asStateFlow()
 
@@ -83,7 +105,10 @@ class CoreStore private constructor(
             while (true) {
                 val event = runCatching { events.next() }.getOrNull() ?: break
                 when (event) {
-                    is CoreEvent.TabsChanged -> refreshTabs()
+                    is CoreEvent.TabsChanged -> {
+                        val patched = event.change?.let(tabsCache::patch)
+                        if (patched != null) publishSnapshot(patched) else refreshTabs()
+                    }
                     is CoreEvent.SettingsChanged -> {
                         settingState.value = readSettings()
                         if (event.keys.contains(SettingKey.SEARCH_ENGINE)) configureSearch()
@@ -100,25 +125,53 @@ class CoreStore private constructor(
         }
     }
 
+    fun currentTabsSnapshot(): TabsSnapshot = tabsCache.current()
+
     fun refreshTabs() {
-        val next = tabs.snapshot()
-        if (next.revision != snapshotState.value.revision || next != snapshotState.value) snapshotState.value = next
+        publishSnapshot(tabsCache.current())
         spaceState.value = tabs.spaces()
+        groupState.value = readGroups()
+    }
+
+    private fun readGroups(): List<TabGroup> = runCatching { tabGroups.list() }.getOrDefault(emptyList())
+
+    fun changeGroups(change: (TabGroups) -> Boolean): Boolean = attemptGroups(change) ?: false
+
+    fun <T> attemptGroups(change: (TabGroups) -> T): T? {
+        val result = try {
+            change(tabGroups)
+        } catch (error: CoreException) {
+            Log.w(TAG, "tab groups change failed: $error")
+            null
+        }
+        groupState.value = readGroups()
+        return result
     }
 
     private fun refreshAll() {
+        tabsCache.invalidate()
         refreshTabs()
         settingState.value = readSettings()
         historyState.value += 1
         bookmarkState.value += 1
         downloadState.value += 1
+        readingState.value += 1
     }
 
     fun apply(action: TabAction): TabsChange? = try {
-        tabs.apply(action, System.currentTimeMillis()).also { refreshTabs() }
+        val (change, next) = tabsCache.apply(action, System.currentTimeMillis())
+        publishSnapshot(next)
+        groupState.value = readGroups()
+        change
     } catch (error: CoreException) {
         Log.w(TAG, "tabs.apply failed: $error")
         null
+    }
+
+    private fun publishSnapshot(next: TabsSnapshot) {
+        snapshotState.update { current ->
+            if (next.revision < current.revision || next == current) current else next
+        }
     }
 
     private fun readSettings(): Map<SettingKey, SettingValue> {
@@ -162,6 +215,14 @@ class CoreStore private constructor(
         } catch (error: CoreException) {
             runCatching { omnibox.configure(config.copy(engineId = "google")) }
         }
+    }
+
+    suspend fun suggest(query: String, options: SuggestOptions, cancel: CancelToken? = null): SuggestResult {
+        currentCoroutineContext().ensureActive()
+        if (cancel?.isCancelled() != true) {
+            omnibox.suggestWarm(query, options)?.let { return it }
+        }
+        return omnibox.suggest(query, options, cancel)
     }
 
     suspend fun maintain() {

@@ -1421,6 +1421,16 @@ bool Listening() {
 - (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type {
   const uint64_t profileId = ProfileIdent(profile);
   const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "") : 0;
+  if (!answer && [type isEqualToString:@"app"] && Hosted()) {
+    NSWindow *opener = nil;
+    for (ArdiaCoreWindow *core in [Windows() liveObjects]) {
+      if (core.window.isKeyWindow && core.activeProfile == profile) {
+        opener = core.window;
+        break;
+      }
+    }
+    ardia_host::ChromeAppWindowFrom(opener);
+  }
   if (!answer) return nil;
   if (answer != ARDIA_BRIDGE_CREATE_WINDOW) {
     ArdiaCoreWindow *existing = [Windows() objectFor:answer];
@@ -1891,7 +1901,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   _origin.lineBreakMode = NSLineBreakByTruncatingHead;
   [self addSubview:_glyph];
   [self addSubview:_origin];
-  [self setFrameSize:frame.size];
+  self.needsLayout = YES;
   return self;
 }
 
@@ -1903,8 +1913,14 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   return YES;
 }
 
-- (void)setFrameSize:(NSSize)size {
-  [super setFrameSize:size];
+- (void)setFrameSize:(NSSize)newSize {
+  [super setFrameSize:newSize];
+  [self setNeedsLayout:YES];
+}
+
+- (void)layout {
+  [super layout];
+  const NSSize size = self.bounds.size;
   const CGFloat inset = 10, glyph = 16, gap = 5;
   const CGFloat text = ceil(_origin.intrinsicContentSize.height);
   NSRect glyphTarget = NSMakeRect(inset, floor((size.height - glyph) / 2), glyph, glyph);
@@ -1943,6 +1959,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   }
   _glyph.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:description];
   _glyph.contentTintColor = tint;
+  self.needsLayout = YES;
 }
 
 @end
@@ -2411,8 +2428,15 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         return nil;
       },
       @"setPagesPickDisplayMedia" : ENGINE_VOID([E setPagesPickDisplayMedia:Flag(a, @"enabled")]),
-      @"setAutoPictureInPicture" : ENGINE_VOID([E setAutoPictureInPicture:Flag(a, @"enabled")]),
+      @"setAutoPictureInPicture" : ENGINE_VOID(ardia_pip::NoteAutoPictureInPicture(Flag(a, @"enabled"));
+                                               [E setAutoPictureInPicture:Flag(a, @"enabled")]),
       @"setPictureInPictureClosePausesVideo" : ENGINE_VOID([E setPictureInPictureClosePausesVideo:Flag(a, @"pauses")]),
+      @"setPictureInPictureGlass" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
+        if ([E respondsToSelector:@selector(setPictureInPictureGlass:)]) {
+          [E setPictureInPictureGlass:Flag(a, @"glass")];
+        }
+        return nil;
+      },
       @"setVideoUpscaling" : ENGINE_VOID([E setVideoUpscaling:Flag(a, @"enabled")]),
       @"setVideoUpscalingTestConditions" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSMutableDictionary<NSString *, NSNumber *> *conditions = [NSMutableDictionary dictionary];
@@ -3790,15 +3814,40 @@ NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles) {
   return menu;
 }
 
-NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles) {
-  NSMenu *bar = [[NSMenu alloc] initWithTitle:@"Main Menu"];
+const void *const kMenuSpecs = &kMenuSpecs;
+
+NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = nil) {
+  NSArray *previous = objc_getAssociatedObject(existing, kMenuSpecs);
+  NSMenu *bar = previous ? existing : [[NSMenu alloc] initWithTitle:@"Main Menu"];
+  NSMutableArray<NSDictionary *> *specs = [NSMutableArray array];
+  NSMutableArray<NSMenu *> *menus = [NSMutableArray array];
+  NSMutableIndexSet *reused = [NSMutableIndexSet indexSet];
   for (id menuSpec in List(spec, @"menus")) {
     if (![menuSpec isKindOfClass:NSDictionary.class]) continue;
-    NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:OptStr(menuSpec, @"title") ?: @"" action:nil keyEquivalent:@""];
-    root.submenu = BuildMenu(menuSpec, roles);
-    root.hidden = Flag(menuSpec, @"hidden");
-    [bar addItem:root];
+    NSUInteger index = specs.count;
+    if (index >= previous.count || ![previous[index] isEqual:menuSpec] || [reused containsIndex:index]) {
+      index = [previous indexOfObject:menuSpec];
+    }
+    NSMenu *menu = nil;
+    if (index < (NSUInteger)bar.numberOfItems && ![reused containsIndex:index]) {
+      menu = [bar itemAtIndex:index].submenu;
+      [reused addIndex:index];
+    }
+    [menus addObject:menu ?: BuildMenu(menuSpec, roles)];
+    [specs addObject:menuSpec];
   }
+  for (NSUInteger index = 0; index < menus.count; ++index) {
+    NSMenuItem *root = index < (NSUInteger)bar.numberOfItems ? [bar itemAtIndex:index] : nil;
+    NSMenu *menu = menus[index];
+    if (root.submenu == menu) continue;
+    if (menu.supermenu) [bar itemAtIndex:[bar indexOfItemWithSubmenu:menu]].submenu = nil;
+    if (!root) root = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    root.title = OptStr(specs[index], @"title") ?: @"";
+    root.submenu = menu;
+    root.hidden = Flag(specs[index], @"hidden");
+  }
+  while ((NSUInteger)bar.numberOfItems > menus.count) [bar removeItemAtIndex:bar.numberOfItems - 1];
+  objc_setAssociatedObject(bar, kMenuSpecs, specs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   return bar;
 }
 
@@ -3842,8 +3891,8 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_install(const char *json) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
     MenuRoles roles;
-    NSMenu *bar = BuildMenuBar(Parse(json), roles);
-    NSApp.mainMenu = bar;
+    NSMenu *bar = BuildMenuBar(Parse(json), roles, NSApp.mainMenu);
+    if (NSApp.mainMenu != bar) NSApp.mainMenu = bar;
     if (roles.services) NSApp.servicesMenu = roles.services;
     if (roles.windows) NSApp.windowsMenu = roles.windows;
     if (roles.help) NSApp.helpMenu = roles.help;

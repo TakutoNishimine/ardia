@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::look::Palette;
 use crate::primitives::controls::spinner;
-use crate::primitives::favicon::render_favicon;
+use crate::primitives::{favicon::render_favicon, tokens::space};
 use crate::window::chrome::{Chrome, tab_title};
 
 #[derive(Default)]
@@ -835,7 +835,7 @@ pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(10.))
+        .gap(px(space::ML))
         .when(loading, |this| {
             this.child(
                 div()
@@ -851,7 +851,7 @@ pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
         .child(
             div()
                 .max_w(px(520.))
-                .px(px(24.))
+                .px(px(space::XXXL))
                 .text_size(px(crate::primitives::tokens::type_size::title()))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text)
@@ -861,7 +861,7 @@ pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
         .child(
             div()
                 .max_w(px(520.))
-                .px(px(24.))
+                .px(px(space::XXXL))
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(p.text_tertiary)
                 .truncate()
@@ -1080,10 +1080,9 @@ mod tests {
         assert!(closed[0].1.width > open[0].1.width);
         browser.act(
             cx,
-            Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new().set("autoHideTabs", true),
-                from_sync: false,
-            },
+            crate::settings::panes::update_settings(
+                ardia_state::settings::SettingsPatch::new().set("autoHideTabs", true),
+            ),
         );
         let auto_hidden = frames(cx);
         browser.act(
@@ -2442,11 +2441,9 @@ mod tests {
         let browser = crate::tests::support::Browser::open(cx);
         browser.act(
             cx,
-            Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new()
-                    .set("tabSwitcherOrder", "inOrder"),
-                from_sync: false,
-            },
+            crate::settings::panes::update_settings(
+                ardia_state::settings::SettingsPatch::new().set("tabSwitcherOrder", "inOrder"),
+            ),
         );
         let first = browser.active();
         for i in 0..3 {

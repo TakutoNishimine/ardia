@@ -1,4 +1,7 @@
+pub mod engine_offer;
 pub mod steps;
+
+pub use engine_offer::{OfferedEngine, offered_engine};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +25,7 @@ use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, MenuRow, PopUp, PushButton, popover, spinner,
+    ButtonKind, Checkbox, MenuRow, PopUp, PushButton, RadioLook, popover, radio, spinner,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pop_up_menu::{self, PopUpChoice};
@@ -193,8 +196,6 @@ impl ImportWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
-        view.backdrop
-            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         window.focus(&view.focus, cx);
         view
     }
@@ -347,10 +348,21 @@ impl ImportWindowView {
             return;
         };
         let after_run = *after_run;
+        let answered = self.progress.take().and_then(|progress| {
+            let notice = progress.search_engine.filter(|n| !n.offered)?;
+            Some((progress.run, notice))
+        });
         self.progress = self
             .host
             .import_progress()
             .filter(|progress| Some(progress.run) != after_run);
+        if let Some((run, notice)) = answered
+            && let Some(progress) = self.progress.as_mut()
+            && progress.run == run
+            && progress.search_engine.as_ref().is_some_and(|n| n.offered)
+        {
+            progress.search_engine = Some(notice);
+        }
     }
 
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
@@ -722,7 +734,6 @@ impl ImportWindowView {
     }
 
     fn use_offered_engine(&mut self, cx: &mut Context<Self>) {
-        use crate::host_data::EngineChoice;
         let Some(progress) = self.progress.as_mut() else {
             return;
         };
@@ -730,53 +741,26 @@ impl ImportWindowView {
             return;
         };
         let settings = self.host.store().snapshot().settings.clone();
-        if settings
-            .extension_search_engines
-            .iter()
-            .any(|e| e.is_default)
-        {
-            return;
-        }
-        let mut actions = Vec::new();
-        let id = match &notice.choice {
-            EngineChoice::Known(id) => ardia_state::omnibox::engines::all_engines(
-                &settings.custom_search_engines,
-                &settings.extension_search_engines,
-                &settings.custom_search_url,
-            )
-            .iter()
-            .any(|e| &e.id == id)
-            .then(|| id.clone()),
-            EngineChoice::Custom { name, keyword, url } => {
-                let existing = settings
-                    .custom_search_engines
-                    .iter()
-                    .find(|e| &e.url == url)
-                    .map(|e| e.id.clone());
-                existing.or_else(|| {
-                    let patch = crate::settings::subpages::engine_patch_for(
-                        &settings, None, name, keyword, url,
-                    )
-                    .ok()?;
-                    let made = patch
-                        .get("customSearchEngines")
-                        .and_then(|list| list.as_array())
-                        .and_then(|list| list.last())
-                        .and_then(|e| e.get("id"))
-                        .and_then(|id| id.as_str())
-                        .map(str::to_owned);
-                    actions.push(ardia_state::Action::UpdateSettings {
-                        patch,
-                        from_sync: false,
-                    });
-                    made
-                })
+        notice.offered = false;
+        let offered = match offered_engine(&settings, &notice.choice) {
+            Ok(offered) => offered,
+            Err(reason) => {
+                notice.failure = Some(reason);
+                let _ =
+                    Msg::Count("import_search_engine_offers_failed").deliver(&*self.host, None, cx);
+                return;
             }
         };
-        let Some(id) = id else {
-            return;
-        };
-        notice.offered = false;
+        let mut actions: Vec<_> = offered
+            .added
+            .into_iter()
+            .map(|patch| ardia_state::Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            })
+            .collect();
+        let id = offered.id;
+        let renamed = offered.renamed;
         if settings.search_engine == id {
             return;
         }
@@ -784,8 +768,12 @@ impl ImportWindowView {
             patch: ardia_state::settings::SettingsPatch::new().set("searchEngine", id.clone()),
             from_sync: false,
         });
-        notice.choice = EngineChoice::Known(id);
+        notice.choice = crate::host_data::EngineChoice::Known(id);
         let _ = Msg::Count("import_search_engine_offers_taken").deliver(&*self.host, None, cx);
+        if renamed {
+            let _ =
+                Msg::Count("import_search_engine_offers_renamed").deliver(&*self.host, None, cx);
+        }
         let _ = Msg::Stores(actions).deliver(&*self.host, None, cx);
     }
 
@@ -882,7 +870,7 @@ fn missing_notice(name: &str, p: &crate::look::Palette) -> gpui::AnyElement {
         .mb(px(space::L))
         .px(px(space::L))
         .py(px(space::M))
-        .rounded(px(radius::panel()))
+        .rounded(px(radius::card()))
         .border(px(1.))
         .border_color(p.group_stroke)
         .bg(p.group_box)
@@ -935,76 +923,53 @@ fn command(text: String) -> Msg {
     Msg::Command(SharedString::from(text))
 }
 
-fn radio(on: bool, p: &crate::look::Palette) -> gpui::AnyElement {
-    div()
-        .flex_none()
-        .size(px(16.))
-        .rounded_full()
-        .border(px(if on { 5.0 } else { 1.0 }))
-        .border_color(if on { p.form_accent } else { p.control_border })
-        .bg(if on { gpui::white() } else { p.control })
-        .into_any_element()
-}
-
-fn selectable(selected: bool, p: &crate::look::Palette) -> gpui::Div {
-    let selected_fill = p.form_accent.opacity(0x26 as f32 / 255.0);
-    div()
-        .rounded(px(radius::panel()))
-        .border(px(if selected { 2.0 } else { 1.0 }))
-        .border_color(if selected {
-            p.form_accent
-        } else {
-            p.group_stroke
-        })
-        .bg(if selected { selected_fill } else { p.group_box })
-}
-
 fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyElement {
     let p = view.look.p;
     let selected = view.source.as_deref() == Some(browser.id.as_str());
     let detail = browser.detail();
     let key = browser.id.clone();
-    let hover = p.row_hover;
-    selectable(selected, &p)
-        .id(SharedString::from(format!("import-source:{}", browser.id)))
-        .debug_selector(move || format!("import-source:{key}"))
-        .h(px(BROWSER_ROW))
-        .px(px(space::L))
-        .flex()
-        .items_center()
-        .gap(px(space::L))
-        .cursor_pointer()
-        .when(!selected, |this| this.hover(move |style| style.bg(hover)))
-        .on_click(
-            view.emit
-                .click(command(format!("import:source:{}", browser.id))),
-        )
-        .child(radio(selected, &p))
-        .child(
+    PushButton::card(
+        SharedString::from(format!("import-source:{}", browser.id)),
+        browser.name.clone(),
+        selected,
+        &p,
+    )
+    .debug_selector(move || format!("import-source:{key}"))
+    .h(px(BROWSER_ROW))
+    .px(px(space::L))
+    .flex()
+    .items_center()
+    .gap(px(space::L))
+    .on_click(
+        view.emit
+            .click(command(format!("import:source:{}", browser.id))),
+    )
+    .child(radio(selected, RadioLook::Form, &p))
+    .child(
+        div()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(steps::app_icon(view, &browser.id, 32.)),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(TypeSize::Title.points()))
+            .font_weight(FontWeight::MEDIUM)
+            .child(SharedString::from(browser.name.clone())),
+    )
+    .when(!detail.is_empty(), |this| {
+        this.child(
             div()
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(steps::app_icon(view, &browser.id, 32.)),
+                .text_size(px(TypeSize::Small.points()))
+                .text_color(p.text_secondary)
+                .child(SharedString::from(detail)),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(TypeSize::Title.points()))
-                .font_weight(FontWeight::MEDIUM)
-                .child(SharedString::from(browser.name.clone())),
-        )
-        .when(!detail.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_size(px(TypeSize::Small.points()))
-                    .text_color(p.text_secondary)
-                    .child(SharedString::from(detail)),
-            )
-        })
-        .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
@@ -1038,6 +1003,8 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
                 .into_any_element()
         } else {
             div()
+                .id("import-sources")
+                .a11y(Role::RadioGroup, CHOOSE_TITLE)
                 .flex()
                 .flex_col()
                 .gap(px(space::S))
@@ -1094,7 +1061,8 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
         .into_any_element()
 }
 
-const DIA_NOT_SHARED: &str = "Custom tab names, colours, spaces and folders stay in Dia: its AppleScript doesn't share them.";
+const DIA_NOT_SHARED: &str =
+    "Custom tab names, colors, spaces and folders stay in Dia: its AppleScript doesn't share them.";
 const DIA_ASKED: &str = "Ardia asks Dia for its open and pinned tabs, opening it in the background if it isn't running.";
 const DIA_READ: &str = "Ardia reads Dia's sidebar from its own files, without opening Dia: spaces, folders, groups, split views and renamed tabs come over as they are.";
 
@@ -1125,13 +1093,17 @@ fn monogram(name: &str, p: &crate::look::Palette) -> gpui::AnyElement {
         .flex_none()
         .size(px(AVATAR))
         .rounded_full()
-        .bg(gpui::rgb(0x8E8E93))
+        .bg(crate::primitives::theme_bridge::hsla(
+            ardia_theme::ProfileColor::Neutral.spec().swatch,
+        ))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(TypeSize::Body.points()))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(gpui::white())
+        .text_color(crate::primitives::theme_bridge::hsla(
+            ardia_theme::RgbaColor::WHITE,
+        ))
         .child(letter)
         .into_any_element()
 }
@@ -1190,18 +1162,15 @@ fn select_row(
 ) -> gpui::AnyElement {
     let p = view.look.p;
     let selector = key.clone();
-    div()
-        .id(SharedString::from(key.clone()))
+    crate::primitives::controls::Checkbox::row(SharedString::from(key.clone()), title.clone(), on)
         .debug_selector(move || selector)
         .min_h(px(46.))
         .px(px(14.))
-        .py(px(8.))
-        .flex()
+        .py(px(space::M))
         .items_center()
         .gap(px(space::ML))
         .border_b(px(0.5))
         .border_color(p.divider)
-        .cursor_pointer()
         .on_click(view.emit.click(toggle))
         .child({
             let boxed = format!("{key}-box");
@@ -1318,7 +1287,10 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
             )
             .child(
                 div()
-                    .rounded(px(10.))
+                    .rounded(px(ardia_theme::tokens::concentric(
+                        ardia_theme::tokens::radius::card(),
+                        ardia_theme::tokens::space::XXS,
+                    )))
                     .bg(p.group_box)
                     .border(px(0.5))
                     .border_color(p.group_stroke)
@@ -1343,7 +1315,10 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
         )
         .child(
             div()
-                .rounded(px(10.))
+                .rounded(px(ardia_theme::tokens::concentric(
+                    ardia_theme::tokens::radius::card(),
+                    ardia_theme::tokens::space::XXS,
+                )))
                 .bg(p.group_box)
                 .border(px(0.5))
                 .border_color(p.group_stroke)
@@ -1521,9 +1496,9 @@ pub fn failures(progress: &ImportProgress) -> Vec<String> {
 
 fn window_fill(dark: bool) -> gpui::Hsla {
     if dark {
-        gpui::rgb(0x1E1E1E).into()
+        crate::primitives::theme_bridge::hsla(ardia_theme::tokens::system::WINDOW_GROUND_DARK)
     } else {
-        gpui::rgb(0xF4F4F4).into()
+        crate::primitives::theme_bridge::hsla(ardia_theme::tokens::system::WINDOW_GROUND_LIGHT)
     }
 }
 
@@ -1576,7 +1551,7 @@ fn category_row(stage: &ImportStage, p: &crate::look::Palette) -> gpui::AnyEleme
         .flex()
         .items_center()
         .gap(px(space::L))
-        .rounded(px(radius::panel()))
+        .rounded(px(radius::card()))
         .border(px(if active { 2.0 } else { 1.0 }))
         .border_color(if active {
             p.form_accent
@@ -1669,7 +1644,13 @@ pub fn engine_line(progress: &ImportProgress) -> Option<String> {
     } else {
         progress.source.as_str()
     };
-    Some(if notice.offered {
+    Some(if let Some(reason) = &notice.failure {
+        format!(
+            "{} couldn't switch to {}. {reason} Check Settings › Profiles.",
+            steps::APP,
+            notice.name
+        )
+    } else if notice.offered {
         format!(
             "{from} searches with {}. {} kept the search engine you chose.",
             notice.name,
@@ -1869,6 +1850,8 @@ fn footer_button(
 
 impl Render for ImportWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.backdrop
+            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         self.backdrop.apply(window, motion_clock::now());
         let p = self.look.p;
         let done = self
@@ -2129,6 +2112,7 @@ mod tests {
         progress.search_engine = Some(crate::host_data::EngineNotice {
             name: "DuckDuckGo".into(),
             offered: false,
+            failure: None,
             choice: crate::host_data::EngineChoice::Known("duckduckgo".into()),
         });
         assert_eq!(
@@ -2145,6 +2129,88 @@ mod tests {
             Some("Arc searches with DuckDuckGo. Ardia kept the search engine you chose.")
         );
         assert_eq!(kind_look("autofill").0, "Addresses and cards");
+    }
+
+    fn settings_with_taken_shortcuts() -> ardia_state::settings::Settings {
+        use ardia_state::omnibox::engines::CustomSearchEngine;
+        use ardia_state::omnibox::site_search::CustomSiteSearch;
+        let mut settings = ardia_state::settings::Settings::default();
+        settings.custom_site_searches.push(CustomSiteSearch {
+            id: "site-1".into(),
+            name: "Foo".into(),
+            keyword: "www.foo.example".into(),
+            url: "https://www.foo.example/search?q=%s".into(),
+            brand_color: None,
+        });
+        for (id, keyword) in [("engine-1", "bar.example"), ("engine-2", "bar.example-2")] {
+            settings.custom_search_engines.push(CustomSearchEngine {
+                id: id.into(),
+                name: "Bar".into(),
+                keyword: keyword.into(),
+                url: format!("https://{keyword}/?q=%s"),
+                brand_color: None,
+            });
+        }
+        settings
+    }
+
+    fn take_offer(name: &str, keyword: &str, url: &str) -> Option<(OfferedEngine, String)> {
+        let mut settings = settings_with_taken_shortcuts();
+        let offered = offered_engine(
+            &settings,
+            &crate::host_data::EngineChoice::Custom {
+                name: name.into(),
+                keyword: keyword.into(),
+                url: url.into(),
+            },
+        )
+        .ok()?;
+        let mut meta = ardia_state::settings::SettingsMeta::default();
+        if let Some(patch) = offered.added.as_ref() {
+            settings.apply(&mut meta, patch, false, false);
+        }
+        let added = settings
+            .custom_search_engines
+            .iter()
+            .find(|e| e.id == offered.id)?
+            .keyword
+            .clone();
+        Some((offered, added))
+    }
+
+    #[test]
+    fn an_offer_whose_shortcut_matches_a_site_search_after_www_takes_a_free_shortcut() {
+        let (offered, keyword) =
+            take_offer("Foo", "foo.example", "https://foo.example/?q=%s").unwrap();
+        assert_eq!(keyword, "foo.example-2");
+        assert!(offered.renamed);
+    }
+
+    #[test]
+    fn an_offer_whose_shortcut_another_engine_took_takes_a_free_shortcut() {
+        let (offered, keyword) =
+            take_offer("Bar", "bar.example", "https://search.bar.example/?q=%s").unwrap();
+        assert_eq!(keyword, "bar.example-3");
+        assert!(offered.renamed);
+        let (offered, keyword) = take_offer("Baz", "baz", "https://baz.example/?q=%s").unwrap();
+        assert_eq!(keyword, "baz");
+        assert!(!offered.renamed);
+    }
+
+    #[test]
+    fn an_extension_taking_over_search_blocks_an_existing_offer() {
+        let settings = ardia_state::settings::Settings::from_value(Some(&serde_json::json!({
+            "extensionSearchEngines": [{
+                "profile": "p", "extensionId": "ext", "extensionName": "Search",
+                "name": "Search", "keyword": "s", "url": "https://search.example/?q=%s",
+                "isDefault": true
+            }]
+        })));
+        let choice = crate::host_data::EngineChoice::Known("duckduckgo".into());
+        assert_eq!(
+            offered_engine(&settings, &choice).unwrap_err(),
+            "An extension controls search."
+        );
     }
 
     #[test]

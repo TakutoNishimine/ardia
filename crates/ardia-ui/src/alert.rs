@@ -2,6 +2,8 @@
 mod prompt;
 #[cfg(target_os = "linux")]
 pub use prompt::install_prompt_builder;
+mod text_prompt;
+pub use text_prompt::{TextPromptView, prompt_text};
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,7 +25,7 @@ pub const TITLE_GAP: f32 = space::S;
 pub const PARAGRAPH_GAP: f32 = space::M;
 pub const BUTTONS_TOP: f32 = space::XL;
 pub const BUTTON_GAP: f32 = space::M;
-pub const BUTTON_HEIGHT: f32 = 28.0;
+pub use crate::primitives::controls::PUSH_HEIGHT as BUTTON_HEIGHT;
 pub const FOCUS_RING: f32 = 2.0;
 pub const FIRST_HEIGHT: f32 = 360.0;
 pub const TOP_FRACTION: f32 = 0.18;
@@ -217,7 +219,7 @@ impl Render for AlertView {
                 div()
                     .w_full()
                     .p(px(FOCUS_RING))
-                    .rounded(px(radius::control() + FOCUS_RING))
+                    .rounded(px(radius::badge() + FOCUS_RING))
                     .border(px(FOCUS_RING))
                     .border_color(if ring {
                         p.form_accent
@@ -228,7 +230,6 @@ impl Render for AlertView {
                         div().w_full().flex().flex_col().child(
                             PushButton::new(("alert-button", index), button.label.clone(), &p)
                                 .kind(button.kind)
-                                .height(BUTTON_HEIGHT)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.choose(index, window, cx)
                                 })),
@@ -326,6 +327,22 @@ impl Render for AlertView {
                 });
             })
             .child(column)
+    }
+}
+
+pub fn window_palette(window: &Window, cx: &App) -> Palette {
+    if let Some(Some(view)) = window.root::<crate::settings::SettingsWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::BrowserWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::little_ardia::LittleArdiaWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::import::ImportWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::onboarding::OnboardingWindowView>() {
+        view.read(cx).look.p
+    } else {
+        default_palette(window.appearance())
     }
 }
 

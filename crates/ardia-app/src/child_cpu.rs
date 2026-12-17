@@ -1,4 +1,60 @@
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(windows, test))]
+use std::collections::{HashMap, HashSet, VecDeque};
+
 use crate::busy_tabs::CpuReading;
+
+#[cfg(any(windows, test))]
+pub(crate) fn bytes_from_memory_counters(
+    returned_cb: usize,
+    ex2_size: usize,
+    private_working_set: u64,
+    private_usage: u64,
+) -> u64 {
+    if returned_cb >= ex2_size {
+        private_working_set
+    } else {
+        private_usage
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn collect_descendants(
+    root: u32,
+    edges: &[(u32, u32)],
+    max_depth: u8,
+    max_nodes: usize,
+) -> Vec<(u32, u32)> {
+    let mut by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(pid, ppid) in edges {
+        if pid != 0 && pid != ppid {
+            by_parent.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut seen = HashSet::new();
+    seen.insert(root);
+    let mut queue = VecDeque::new();
+    queue.push_back((root, 0u8));
+    let mut out = Vec::new();
+    while let Some((parent, depth)) = queue.pop_front() {
+        if depth >= max_depth || seen.len() >= max_nodes {
+            continue;
+        }
+        let Some(children) = by_parent.get(&parent) else {
+            continue;
+        };
+        for &pid in children {
+            if seen.len() >= max_nodes || !seen.insert(pid) {
+                continue;
+            }
+            out.push((pid, parent));
+            queue.push_back((pid, depth + 1));
+        }
+    }
+    out
+}
 
 pub fn is_renderer_command(line: &str) -> bool {
     line.contains(" --type=renderer") && !line.contains(" --extension-process")
@@ -30,7 +86,7 @@ pub fn argv_of(procargs: &[u8]) -> Option<Vec<String>> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::{Mutex, OnceLock};
 
     use super::{argv_of, is_gpu_command, is_renderer_command};
@@ -277,6 +333,45 @@ mod mac {
         *known = alive;
         Some(rows)
     }
+
+    pub fn process_tree_footprint_bytes() -> Option<u64> {
+        let me = std::process::id() as i32;
+        let mut total = rusage(me)?.ri_phys_footprint;
+        let mut seen = HashSet::new();
+        seen.insert(me);
+        let mut queue = VecDeque::new();
+        queue.push_back((me, None::<(u64, u64)>, 0u8));
+        while let Some((parent, expected_started, depth)) = queue.pop_front() {
+            if depth >= 3 || seen.len() >= MAX_CHILDREN {
+                continue;
+            }
+            if let Some(started) = expected_started
+                && bsd_info(parent).map(|info| info.started) != Some(started)
+            {
+                continue;
+            }
+            for pid in children(parent) {
+                if seen.len() >= MAX_CHILDREN || !seen.insert(pid) {
+                    continue;
+                }
+                let Some(before) = bsd_info(pid).filter(|info| info.ppid == parent) else {
+                    continue;
+                };
+                let Some(usage) = rusage(pid) else {
+                    continue;
+                };
+                let Some(after) = bsd_info(pid) else {
+                    continue;
+                };
+                if after.ppid != parent || after.started != before.started {
+                    continue;
+                }
+                total = total.saturating_add(usage.ri_phys_footprint);
+                queue.push_back((pid, Some(before.started), depth + 1));
+            }
+        }
+        Some(total)
+    }
 }
 
 pub fn gpu_processes() -> Vec<(i32, Vec<String>)> {
@@ -296,6 +391,21 @@ pub fn sample() -> Option<Vec<CpuReading>> {
         mac::sample()
     }
     #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+pub fn process_tree_footprint_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::process_tree_footprint_bytes()
+    }
+    #[cfg(windows)]
+    {
+        windows::process_tree_footprint_bytes()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
@@ -378,6 +488,7 @@ mod tests {
     fn sampling_this_process_works_without_children() {
         assert!(sample().is_some());
         assert!(gpu_processes().is_empty());
+        assert!(process_tree_footprint_bytes().is_some_and(|bytes| bytes > 0));
     }
 
     #[cfg(target_os = "macos")]
@@ -394,5 +505,38 @@ mod tests {
         let pid = child.id() as i32;
         assert!(first.iter().all(|row| row.pid != pid));
         assert!(second.iter().all(|row| row.pid != pid));
+    }
+
+    #[test]
+    fn collect_descendants_respects_depth_cap_and_cycles() {
+        let edges = [
+            (2, 1),
+            (3, 1),
+            (4, 2),
+            (5, 4),
+            (6, 5),
+            (1, 3),
+            (7, 7),
+            (0, 1),
+            (99, 88),
+        ];
+        assert_eq!(
+            collect_descendants(1, &edges, 3, 1024),
+            vec![(2, 1), (3, 1), (4, 2), (5, 4)]
+        );
+        assert_eq!(collect_descendants(1, &edges, 3, 3), vec![(2, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn bytes_from_memory_counters_falls_back_to_private_usage_on_older_windows() {
+        assert_eq!(bytes_from_memory_counters(112, 112, 4096, 8192), 4096);
+        assert_eq!(bytes_from_memory_counters(112, 112, 0, 8192), 0);
+        assert_eq!(bytes_from_memory_counters(80, 112, 0, 8192), 8192);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_process_tree_footprint_includes_this_process() {
+        assert!(process_tree_footprint_bytes().is_some_and(|bytes| bytes > 0));
     }
 }

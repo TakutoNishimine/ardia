@@ -19,13 +19,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
@@ -56,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -71,6 +70,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ardia.android.theme.MaterialType
 import com.ardia.design.ArdiaSymbols
+import com.ardia.design.BadgePalette
+import com.ardia.design.BadgeTone
+import com.ardia.design.Corners
+import com.ardia.design.Radius
 
 internal object SettingsLayout {
     val rowInset = 16.dp
@@ -84,22 +87,16 @@ internal object SettingsLayout {
     val swatchGap = 3.dp
 }
 
-@Immutable
-internal data class SettingsBadgeTint(val container: Color, val content: Color)
+internal typealias SettingsBadgeTint = BadgeTone
 
-internal object SettingsBadgeTints {
-    val sky = SettingsBadgeTint(Color(0xFF72D2FF), Color(0xFF003547))
-    val blue = SettingsBadgeTint(Color(0xFFA8C7FA), Color(0xFF062E6F))
-    val green = SettingsBadgeTint(Color(0xFF9DD89C), Color(0xFF0B3915))
-    val amber = SettingsBadgeTint(Color(0xFFFFCA57), Color(0xFF422C00))
-    val peach = SettingsBadgeTint(Color(0xFFFFBE88), Color(0xFF4D2600))
-    val pink = SettingsBadgeTint(Color(0xFFFFAEDB), Color(0xFF5C113D))
-    val teal = SettingsBadgeTint(Color(0xFF88D9E2), Color(0xFF00363D))
-    val purple = SettingsBadgeTint(Color(0xFFD5B8FF), Color(0xFF381E72))
-}
+internal typealias SettingsBadgeTints = BadgePalette
 
 @Immutable
 private data class SegmentPosition(val index: Int, val count: Int)
+
+internal enum class SettingsPaneSide { Single, List, Detail }
+
+internal val LocalSettingsPaneSide = compositionLocalOf { SettingsPaneSide.Single }
 
 private val LocalSegmentPosition = compositionLocalOf { SegmentPosition(0, 1) }
 
@@ -121,10 +118,10 @@ private fun settingsSegmentShapes(position: SegmentPosition): ListItemShapes {
     }
 }
 
-private fun customSegmentShape(position: SegmentPosition): RoundedCornerShape {
-    val top = if (position.index == 0) 16.dp else 4.dp
-    val bottom = if (position.index == position.count - 1) 16.dp else 4.dp
-    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+private fun customSegmentShape(position: SegmentPosition): Shape {
+    val top = if (position.index == 0) Radius.field else Radius.control
+    val bottom = if (position.index == position.count - 1) Radius.field else Radius.control
+    return Corners.segment(top, bottom)
 }
 
 internal class SettingsGroupScope {
@@ -208,7 +205,11 @@ internal fun SettingsGroup(header: String? = null, footer: String? = null, conte
     val scheme = MaterialTheme.colorScheme
     val items = SettingsGroupScope().apply(content).items
     if (items.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp, start = 16.dp, end = 16.dp)) {
+    val side = LocalSettingsPaneSide.current
+    val margin = 16.dp
+    val start = if (side == SettingsPaneSide.Detail) margin / 2 else margin
+    val end = if (side == SettingsPaneSide.List) margin / 2 else margin
+    Column(Modifier.fillMaxWidth().padding(top = margin, start = start, end = end)) {
         if (header != null) {
             Text(
                 header,
@@ -246,11 +247,6 @@ internal fun SettingsGroup(header: String? = null, footer: String? = null, conte
             )
         }
     }
-}
-
-@Composable
-internal fun SettingsDivider(inset: Dp = SettingsLayout.rowInset) {
-    HorizontalDivider(Modifier.padding(start = inset), thickness = hairline(), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -347,6 +343,7 @@ internal fun SettingsNavRow(
     opensOutside: Boolean = false,
     enabled: Boolean = true,
     dot: Boolean = false,
+    isSelected: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -360,6 +357,7 @@ internal fun SettingsNavRow(
         title = title,
         onClick = onClick,
         supporting = supporting,
+        selected = isSelected,
         enabled = enabled,
         supportingColor = supportingColor,
         leading = leading,
@@ -456,7 +454,7 @@ internal fun <T> SettingsPickerRow(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(Corners.tile)
                                 .selectable(selected = isSelected, role = Role.RadioButton) {
                                     open = false
                                     if (id != selected) onSelect(id)

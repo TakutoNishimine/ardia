@@ -5,12 +5,15 @@ use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Servic
 use ardia_state::extension_rules::ExtensionInstallSource;
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ExtensionPopupView, HostTopics};
-use ardia_ui::primitives::favicon::decode_data_uri;
+use ardia_ui::primitives::favicon::encoded_data_uri;
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
 
+mod actions;
 mod changes;
+
+pub(crate) use actions::PendingExtension;
 
 #[derive(Default)]
 pub(crate) struct ActionRefresh {
@@ -675,7 +678,7 @@ fn flag(value: &Value, key: &str) -> bool {
 
 fn image_of(url: &str) -> Option<Arc<gpui::Image>> {
     url.starts_with("data:")
-        .then(|| decode_data_uri(url))
+        .then(|| encoded_data_uri(url))
         .flatten()
 }
 
@@ -1461,8 +1464,12 @@ impl AppCoordinator {
         if same {
             return;
         }
-        let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
-            log::debug!("{tab} has no page yet to run {extension_id}");
+        let Some(engine_tab) =
+            self.extension_action_tab(tab, || PendingExtension::Action(extension_id.to_owned()))
+        else {
+            return;
+        };
+        let Some(engine) = self.engine() else {
             return;
         };
         match engine.execute_extension_action(engine_tab, extension_id) {
@@ -1705,10 +1712,6 @@ impl AppCoordinator {
                 me.reload_extensions(&profile);
             }
         });
-    }
-
-    pub(crate) fn flip_side_panel(&self, window: &WindowId, extension_id: &str) {
-        self.flip_side_panel_on(window, self.panel_page(window), extension_id);
     }
 
     fn flip_side_panel_on(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
@@ -3241,11 +3244,7 @@ mod tests {
         Arc<ardia_engine::MockBrowserEngine>,
         SeenInstalls,
     ) {
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("crx-staging"),
         ));
         let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
@@ -3708,11 +3707,7 @@ mod tests {
     fn rapid_extension_action_bursts_coalesce_instead_of_refreshing_each_event() {
         let started = crate::telemetry::test_client::start_isolated(true);
         let consent = ardia_telemetry::consent_now();
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("ext-coalesce"),
         ));
         let shared: Arc<dyn ardia_engine::BrowserEngine> =

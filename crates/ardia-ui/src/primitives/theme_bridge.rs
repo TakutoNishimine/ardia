@@ -21,6 +21,19 @@ pub fn hsla(color: RgbaColor) -> Hsla {
     Hsla::from(rgba(color))
 }
 
+pub fn theme_color(color: Hsla) -> RgbaColor {
+    let rgb = color.to_rgb();
+    RgbaColor::new(rgb.r, rgb.g, rgb.b, rgb.a)
+}
+
+pub fn neutral_ink(dark: bool) -> Hsla {
+    hsla(if dark {
+        ardia_theme::tokens::SPECULAR
+    } else {
+        ardia_theme::tokens::SHADE
+    })
+}
+
 pub const fn grain_texture(texture: ThemeGrain) -> GrainTexture {
     match texture {
         ThemeGrain::Grain => GrainTexture::Grain,
@@ -572,7 +585,8 @@ pub fn blend_backdrops(
 
 pub fn traffic_light_origin(center: [f32; 2]) -> Point<Pixels> {
     let half = TRAFFIC_LIGHT_BUTTON / 2.0;
-    point(px(center[0] - half), px(center[1] - half))
+    let scale = crate::scale::current();
+    point(px(center[0] * scale - half), px(center[1] * scale - half))
 }
 
 pub fn tucked_traffic_lights(center_y: f32) -> Point<Pixels> {
@@ -1059,6 +1073,20 @@ mod tests {
         assert_eq!(fill.layers.len(), 1);
         assert_eq!(fill.layers[0].angle, 180.0);
         assert_eq!(fill.under, over(rgba(treatment.base_tint), panel));
+    }
+
+    #[test]
+    fn mac_window_buttons_scale_the_center_but_keep_the_native_radius() {
+        for scale in [0.8, 0.9, 1.0, 1.1, 1.5] {
+            crate::scale::set(scale);
+            let origin = traffic_light_origin([1000.0, 24.0]);
+            assert_eq!(
+                origin,
+                point(px(1000.0 * scale - 7.0), px(24.0 * scale - 7.0))
+            );
+            assert!(tucked_traffic_lights(24.0).x + px(60.0) < px(0.0));
+        }
+        crate::scale::set(1.0);
     }
 
     #[test]

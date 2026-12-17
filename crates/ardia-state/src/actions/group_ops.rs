@@ -64,9 +64,10 @@ impl Tx<'_> {
             .get(&first.window_id)
             .map(|w| w.tab_ids.clone())
             .unwrap_or_default();
+        let gone: HashSet<TabId> = members.iter().cloned().collect();
         group.tab_ids = order
             .iter()
-            .filter(|t| members.contains(t))
+            .filter(|t| gone.contains(*t))
             .cloned()
             .collect();
         let container = groups::common_group(&self.s.groups, &members);
@@ -85,7 +86,6 @@ impl Tx<'_> {
             }
             None => group.pinned = had_rows || pinned,
         }
-        let gone: HashSet<TabId> = members.iter().cloned().collect();
         let left = groups::leave_groups_keeping(&self.s.groups, &gone, &keep);
         if left != *self.s.groups {
             self.set_groups(left);
@@ -93,14 +93,11 @@ impl Tx<'_> {
         if group.pinned {
             self.home_pinned_members(&members);
         }
+        let block = group.tab_ids.clone();
+        self.s.lookups.reset_groups();
         Arc::make_mut(&mut self.s.groups).insert(id.clone(), Arc::new(group));
         self.out.changes.note(Topics::GROUPS, false);
         push_unique(&mut self.out.changes.groups, &id);
-        let block: Vec<TabId> = order
-            .iter()
-            .filter(|t| members.contains(t))
-            .cloned()
-            .collect();
         if let Some(w) = self.window_mut(&first.window_id) {
             w.tab_ids = groups::place_block(&w.tab_ids, &block);
         }
@@ -752,40 +749,26 @@ impl Tx<'_> {
         let g = self
             .group_mut(&group)
             .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
-        if let Some(id) = patch.chromium_group_id {
-            g.set_chromium_group_id(id);
-        }
-        if let Some(name) = patch.name {
-            g.name = name.trim().to_owned();
-        }
-        if let Some(icon) = patch.icon {
-            g.icon = icon;
-        }
-        if let Some(color) = patch.color {
-            g.color = color;
-        }
-        if let Some(collapsed) = patch.collapsed {
-            g.collapsed = collapsed;
-        }
         let hides_shown = patch.shown_tab_ids.as_ref().is_some_and(Vec::is_empty);
-        if let Some(shown) = patch.shown_tab_ids {
-            g.shown_tab_ids = (!shown.is_empty()).then_some(shown);
-        }
+        let pinned = patch.pinned.filter(|_| g.parent_id.is_none());
+        patch.apply_to(g);
         let window = g.window_id.clone();
+        let tree: Vec<GroupId> = std::iter::once(group.clone())
+            .chain(groups::descendants(&self.s.groups, group.as_str()))
+            .collect();
         if hides_shown {
             self.out.counts.push(("group_header_hides", 1));
+            for id in tree.iter().skip(1) {
+                if self.s.groups[id].shown_tab_ids.is_some()
+                    && let Some(child) = self.group_mut(id)
+                {
+                    child.shown_tab_ids = None;
+                }
+            }
         }
-        let nested = self
-            .s
-            .groups
-            .get(&group)
-            .is_some_and(|g| g.parent_id.is_some());
-        if let Some(pinned) = patch.pinned.filter(|_| !nested) {
-            let tree: Vec<GroupId> = std::iter::once(group.clone())
-                .chain(groups::descendants(&self.s.groups, group.as_str()))
-                .collect();
-            for id in tree {
-                if let Some(g) = self.group_mut(&id) {
+        if let Some(pinned) = pinned {
+            for id in &tree {
+                if let Some(g) = self.group_mut(id) {
                     g.pinned = pinned;
                 }
             }
@@ -793,6 +776,7 @@ impl Tx<'_> {
         }
         if let Some(before) = before {
             self.with_mirrors_unpinned(&before, &group);
+            self.dissolve_lone_groups(&tree);
         }
         Ok(())
     }

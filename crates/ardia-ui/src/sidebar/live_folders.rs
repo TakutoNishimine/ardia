@@ -1,3 +1,5 @@
+use crate::primitives::controls::TabControl;
+pub mod glyphs;
 pub mod rows;
 
 use crate::sidebar::group_list::panel::now_millis;
@@ -12,8 +14,8 @@ use ardia_theme::RgbaColor;
 use ardia_theme::layout::sidebar;
 use ardia_theme::motion::{CubicBezier, ease_out_cubic};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, FontWeight, Global, Hsla, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, div, prelude::*,
+    AnyElement, App, FontWeight, Global, Hsla, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, RenderOnce, SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::icon_picker::symbols::SymbolWeight;
@@ -22,8 +24,9 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, badge};
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::{favicon_of, render_favicon};
-use crate::primitives::icons::{Icon, symbol_icon};
+use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
+use crate::primitives::tokens::{line_height, space, type_size};
 use crate::scale::px;
 use crate::sidebar::group_list::motion::group_ui;
 use crate::sidebar::group_list::{
@@ -34,29 +37,33 @@ use crate::sidebar::motion_clock;
 use crate::sidebar::row_look;
 use crate::sidebar::tab_row::{row_id, tab_row};
 use crate::window::chrome::Chrome;
+use ardia_theme::tokens::icon_button;
+pub use glyphs::{
+    Glyph, REFRESH_ARROW_RING_OFFSET, SPINNER_BOX, SPINNER_GLYPH, badge_look, completion_glyph,
+    glyph, refresh_arrow_spinner, refresh_spinner, sf,
+};
 use rows::{
-    Completion, Folder, FolderData, Item, Note, PrBadge, Row, active_live_tab, entry_anchor,
-    folder_note, folder_rows, item_tab, keep_key, place_live, pr_badge, service_icon,
-    stack_tab_open, status_text, strays, updating,
+    Completion, Folder, FolderData, Item, Note, Row, active_live_tab, entry_anchor, folder_note,
+    folder_rows, item_tab, keep_key, place_live, pr_badge, service_icon, stack_tab_open,
+    status_text, strays, updating,
 };
 
-pub const PAD: f32 = 2.0;
+pub const PAD: f32 = ardia_theme::tokens::space::XXS;
 pub const BOX_PAD: f32 = PAD + sidebar::GROUP_BORDER;
 pub const SECTION_HEIGHT: f32 = 22.0;
 pub const NOTE_HEIGHT: f32 = 28.0;
 pub const MORE_HEIGHT: f32 = 26.0;
 pub const STACK_HEIGHT: f32 = 26.0;
 pub const STACK_LIFT: f32 = 1.5;
-pub const TEXT_GAP: f32 = 5.0;
+pub const TEXT_GAP: f32 = ardia_theme::tokens::space::S;
 pub const COMPLETED_HEIGHT: f32 = 24.0;
-pub const STACK_INDENT: f32 = 10.0;
+pub const STACK_INDENT: f32 = space::ML;
 pub const UNREAD_DOT_LEFT: f32 = 2.0;
-pub const SLOT: f32 = 22.0;
+pub const SLOT: f32 = icon_button::S.box_size;
 pub const SPINNER_PERIOD_MS: u64 = 900;
 pub const LIVE_FOLD_MS: u64 = 400;
 pub const ICON_POP_MS: u64 = 250;
-pub const CAPTION_LINE: f32 = 14.0;
-pub const CARD_PAD: f32 = 12.0;
+pub const CAPTION_LINE: f32 = ardia_theme::tokens::TypeSize::Caption.base_line_height();
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveCommand {
@@ -129,110 +136,6 @@ pub fn live_colors(c: &Chrome) -> LiveColors {
         success: c.p.success,
         failure: c.p.destructive,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glyph {
-    pub symbol: &'static str,
-    pub fallback: Icon,
-}
-
-pub const fn sf(symbol: &'static str, fallback: Icon) -> Glyph {
-    Glyph { symbol, fallback }
-}
-
-pub fn completion_glyph(state: Completion, colors: &LiveColors) -> (Glyph, Hsla) {
-    match state {
-        Completion::Merged => (
-            sf("checkmark.circle.fill", Icon::CheckCircleFill),
-            colors.merged,
-        ),
-        Completion::Reviewed => (
-            sf("checkmark.circle.fill", Icon::CheckCircleFill),
-            colors.success,
-        ),
-        Completion::Closed => (sf("xmark.circle.fill", Icon::XMark), colors.draft),
-    }
-}
-
-pub fn badge_look(badge: PrBadge, colors: &LiveColors) -> (Option<Glyph>, Hsla) {
-    match badge {
-        PrBadge::Conflict => (
-            Some(sf("exclamationmark.triangle.fill", Icon::WarningFill)),
-            colors.conflict,
-        ),
-        PrBadge::Failing => (Some(sf("xmark.circle.fill", Icon::XMark)), colors.failure),
-        PrBadge::ChangesRequested => (
-            Some(sf("arrow.uturn.backward.circle.fill", Icon::Undo)),
-            colors.failure,
-        ),
-        PrBadge::Pending => (None, colors.pending),
-        PrBadge::Approved => (
-            Some(sf("checkmark.circle.fill", Icon::CheckCircleFill)),
-            colors.success,
-        ),
-        PrBadge::Passed => (Some(sf("checkmark", Icon::Check)), colors.success),
-    }
-}
-
-pub fn glyph(g: Glyph, side: f32, box_side: f32, color: Hsla, weight: SymbolWeight) -> AnyElement {
-    div()
-        .flex_none()
-        .size(px(box_side))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(symbol_icon(g.symbol, g.fallback, side, color).weight(weight))
-        .into_any_element()
-}
-
-pub const REFRESH_ARROW_RING_OFFSET: (f32, f32) = (-0.25, 1.3);
-pub const SPINNER_BOX: f32 = 14.0;
-pub const SPINNER_GLYPH: f32 = 10.0;
-
-pub fn refresh_spinner(g: Glyph, weight: SymbolWeight, color: Hsla) -> AnyElement {
-    div()
-        .flex_none()
-        .size(px(SPINNER_BOX))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            symbol_icon(g.symbol, g.fallback, SPINNER_GLYPH, color)
-                .weight(weight)
-                .spinning(Duration::from_millis(SPINNER_PERIOD_MS)),
-        )
-        .into_any_element()
-}
-
-pub fn refresh_arrow_spinner(color: Hsla) -> AnyElement {
-    let (dx, dy) = REFRESH_ARROW_RING_OFFSET;
-    div()
-        .flex_none()
-        .size(px(SPINNER_BOX))
-        .relative()
-        .left(px(dx))
-        .top(px(dy))
-        .child(
-            div()
-                .absolute()
-                .left(px(-dx))
-                .top(px(-dy))
-                .size(px(SPINNER_BOX))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    symbol_icon("arrow.clockwise", Icon::Reload, SPINNER_GLYPH, color)
-                        .weight(SymbolWeight::Semibold),
-                ),
-        )
-        .with_animation(
-            "live-refresh-spin",
-            Animation::new(Duration::from_millis(SPINNER_PERIOD_MS)).repeat(),
-            |this, t| this.rotate(gpui::radians(t * std::f32::consts::TAU)),
-        )
-        .into_any_element()
 }
 
 fn dot(size: f32, color: Hsla) -> AnyElement {
@@ -395,6 +298,17 @@ fn send(
     move |_, window, cx| sink(command.clone(), window, cx)
 }
 
+fn header_action(
+    sink: &LiveSink,
+    command: LiveCommand,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    let dispatch = send(sink, command);
+    move |event, window, cx| {
+        cx.stop_propagation();
+        dispatch(event, window, cx);
+    }
+}
+
 fn item_icon(x: &Ctx, item: &Item, completion: Option<Completion>) -> AnyElement {
     if let Some(state) = completion {
         let (data, color) = completion_glyph(state, &x.colors);
@@ -439,8 +353,8 @@ fn trailing(x: &Ctx, item: &Item, completion: Option<Completion>) -> Option<AnyE
         let (_, color) = completion_glyph(state, &x.colors);
         return Some(
             div()
-                .mr(px(4.))
-                .text_size(px(x.c.points(11.)))
+                .mr(px(space::XS))
+                .text_size(px(x.c.points(type_size::caption())))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
                 .child(state.label())
@@ -554,13 +468,13 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         let reset = c.emit.click(Msg::Store(Action::ReturnToPinnedUrl {
             tab: tab.unwrap_or_else(|| TabId::new("")),
         }));
-        div()
-            .id(SharedString::from(format!("live-reset:{}", item.id)))
-            .a11y_button("Back to Pinned URL")
+        let reset_button = TabControl::icon(
+            SharedString::from(format!("live-reset:{}", item.id)),
+            "Back to Pinned URL",
+            16.,
+        );
+        reset_button
             .group("live-reset")
-            .relative()
-            .flex_none()
-            .size(px(16.))
             .on_click(move |e, w, cx| {
                 cx.stop_propagation();
                 reset(e, w, cx);
@@ -605,10 +519,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         .filter(|_| completion.is_none())
         .map(|(glyph_icon, tip, press)| {
             IconButton::new(row_id("live-control", &hover_key), glyph_icon, c.p)
-                .glyph(10.)
-                .square(SLOT, 6.)
-                .color(p.icon)
-                .fills(p.toolbar_hover, p.toolbar_pressed)
+                .size(icon_button::S)
                 .tooltip(tip, c.p)
                 .on_click(move |e, w, cx| {
                     cx.stop_propagation();
@@ -619,32 +530,20 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
     let key = GroupId::new(hover_key.clone());
     let key_for_hover = key.clone();
     let reserve = stacked.is_some() || slot_rest.is_some();
-    let row = div()
-        .id(row_id("live-row", &hover_key))
-        .debug_selector(|| "live-item-row".into())
-        .relative()
-        .flex_none()
-        .h(px(sidebar::row_height()))
-        .pl(px(sidebar::ROW_CONTENT_LEFT + indent))
-        .pr(px(sidebar::ROW_TRAILING))
-        .rounded(px(row_look::chrome_radius()))
-        .flex()
-        .items_center()
-        .gap(px(sidebar::DIA_ROW_TITLE_GAP))
-        .when_some(fill.rest, |this, f| this.bg(f))
-        .when_some(fill.border, |this, hairline| {
-            this.child(crate::sidebar::tab_row::row_hairline(hairline))
-        })
-        .when(fill.glow, |this| {
-            this.child(crate::primitives::outer_glow::outer_glow(
-                px(row_look::chrome_radius()),
-                row_look::selected_glow(c),
-            ))
-        })
-        .when(completion.is_none(), |this| {
-            this.when_some(fill.hover, |this, f| this.hover(move |s| s.bg(f)))
-                .when_some(fill.pressed, |this, f| this.active(move |s| s.bg(f)))
-        })
+    let item_row = crate::sidebar::tab_row::paint_row(
+        crate::sidebar::tab_row::row_frame(row_id("live-row", &hover_key), indent)
+            .debug_selector(|| "live-item-row".into())
+            .gap(px(sidebar::DIA_ROW_TITLE_GAP)),
+        fill,
+        if fill.glow {
+            row_look::selected_glow(c)
+        } else {
+            Vec::new()
+        },
+        completion.is_none(),
+        None,
+    );
+    let row = item_row
         .on_click(open)
         .on_mouse_down(MouseButton::Right, menu)
         .when(unread, |this| {
@@ -675,7 +574,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         )
         .when_some(stacked, |this, stack| {
             this.child(
-                div().ml(px(4.)).child(
+                div().ml(px(space::XS)).child(
                     badge(stack.position.to_string(), c.p)
                         .tone(crate::primitives::controls::BadgeTone::Chip),
                 ),
@@ -726,17 +625,18 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
             let window_id = c.window.id.clone();
             crate::sidebar::hover_card::attach_card(row, c, &card_key, width, hover, move || {
                 crate::primitives::controls::hover_card(width, &p)
-                    .p(px(CARD_PAD))
-                    .child(crate::live::card::live_item_card(
-                        &crate::live::card::CardContext {
-                            host: host.as_ref(),
-                            p: &p,
-                            emit: &emit,
-                            window: &window_id,
-                            now: now_millis(),
-                        },
-                        &folder,
-                        &stored,
+                    .child(div().p(px(ardia_theme::tokens::space::L)).child(
+                        crate::live::card::live_item_card(
+                            &crate::live::card::CardContext {
+                                host: host.as_ref(),
+                                p: &p,
+                                emit: &emit,
+                                window: &window_id,
+                                now: now_millis(),
+                            },
+                            &folder,
+                            &stored,
+                        ),
                     ))
                     .into_any_element()
             })
@@ -751,9 +651,9 @@ fn section_title(c: &Chrome, title: &str) -> AnyElement {
         .flex_none()
         .h(px(SECTION_HEIGHT))
         .px(px(sidebar::ROW_CONTENT_LEFT))
-        .pt(px(SECTION_HEIGHT - 2. - CAPTION_LINE))
-        .pb(px(2.))
-        .text_size(px(c.points(11.)))
+        .pt(px(SECTION_HEIGHT - space::XXS - CAPTION_LINE))
+        .pb(px(space::XXS))
+        .text_size(px(c.points(type_size::caption())))
         .line_height(px(CAPTION_LINE))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c.p.text_secondary)
@@ -764,14 +664,9 @@ fn section_title(c: &Chrome, title: &str) -> AnyElement {
 
 fn list_row(c: &Chrome, id: String, height: f32, clickable: bool) -> gpui::Stateful<gpui::Div> {
     let p = *c.p;
-    div()
-        .id(SharedString::from(id))
+    TabControl::frame(SharedString::from(id), height, row_look::chrome_radius())
         .flex_none()
-        .h(px(height))
         .pl(px(sidebar::ROW_CONTENT_LEFT))
-        .rounded(px(8.))
-        .flex()
-        .items_center()
         .when(clickable, |this| this.hover(move |s| s.bg(p.row_hover)))
 }
 
@@ -791,7 +686,7 @@ fn note_row(x: &Ctx, note: &Note) -> AnyElement {
         press.is_some(),
     )
     .pr(px(sidebar::ROW_TRAILING))
-    .gap(px(6.))
+    .gap(px(space::S))
     .when_some(press, |this, press| this.on_click(send(x.sink, press)))
     .map(|this| match note {
         Note::Loading => this.child(
@@ -820,7 +715,7 @@ fn note_row(x: &Ctx, note: &Note) -> AnyElement {
         div()
             .flex_1()
             .min_w_0()
-            .text_size(px(c.points(12.)))
+            .text_size(px(c.points(type_size::small())))
             .text_color(p.text_secondary)
             .line_clamp(2)
             .child(note.text()),
@@ -853,7 +748,7 @@ fn more_row(x: &Ctx, section: rows::Section, count: usize) -> AnyElement {
     .child(
         div()
             .ml(px(TEXT_GAP))
-            .text_size(px(c.points(12.)))
+            .text_size(px(c.points(type_size::small())))
             .text_color(c.p.text_secondary)
             .child(format!("Show {count} More")),
     )
@@ -869,10 +764,7 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
     let key = GroupId::new(format!("stack:{}:{id}", x.folder.id));
     let hide = (!tab_open).then(|| {
         IconButton::new(row_id("live-stack-hide", key.as_str()), Icon::XMark, c.p)
-            .glyph(10.)
-            .square(SLOT, 6.)
-            .color(p.icon)
-            .fills(p.toolbar_hover, p.toolbar_pressed)
+            .size(icon_button::S)
             .tooltip("Hide Stack Until Refresh", c.p)
             .on_click({
                 let sink = Rc::clone(x.sink);
@@ -904,7 +796,7 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
         "Collapse pull request stack"
     })
     .aria_expanded(!collapsed)
-    .pr(px(8.))
+    .pr(px(space::M))
     .on_click(send(
         x.sink,
         LiveCommand::ToggleStack {
@@ -935,13 +827,13 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
             .flex_1()
             .min_w_0()
             .ml(px(TEXT_GAP))
-            .text_size(px(c.points(12.)))
+            .text_size(px(c.points(type_size::small())))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text_secondary)
             .truncate()
             .child(format!("{short} stack")),
     )
-    .child(div().mr(px(4.)).child(HoverSwap {
+    .child(div().mr(px(space::XS)).child(HoverSwap {
         key: key.clone(),
         rest: Some(badge(items.len().to_string(), c.p).into_any_element()),
         over: hide,
@@ -980,6 +872,7 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
                 .child(header)
                 .into_any_element(),
             members,
+            flat: None,
             first_gap: [
                 sidebar::row_gap() + STACK_LIFT,
                 sidebar::row_gap() + STACK_LIFT,
@@ -1033,24 +926,23 @@ fn header(x: &Ctx) -> AnyElement {
     let key = GroupId::new(format!("live-header:{}", folder.id));
     let error = status.and_then(|s| s.error);
     let slot: AnyElement = if busy {
-        div()
-            .id(SharedString::from(format!("live-spinner:{}", folder.id)))
-            .flex_none()
-            .size(px(SLOT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .tooltip(crate::primitives::controls::tooltip(tip.into(), c.p))
-            .on_click(send(x.sink, refresh))
-            .child(refresh_arrow_spinner(p.text_secondary))
-            .into_any_element()
+        TabControl::icon(
+            SharedString::from(format!("live-spinner:{}", folder.id)),
+            "Refresh folder",
+            SLOT,
+        )
+        .debug_selector(|| "live-folder-spinner".into())
+        .tooltip(crate::primitives::controls::tooltip(tip.into(), c.p))
+        .on_click(header_action(x.sink, refresh))
+        .child(refresh_arrow_spinner(p.text_secondary))
+        .into_any_element()
     } else {
         let rest = (collapsed || error.is_some()).then(|| {
             div()
                 .flex()
                 .items_center()
-                .mr(px(2.))
-                .gap(px(4.))
+                .mr(px(space::XXS))
+                .gap(px(space::XS))
                 .when(collapsed && !x.data.unread.is_empty(), |this| {
                     this.child(dot(7., p.accent))
                 })
@@ -1059,40 +951,33 @@ fn header(x: &Ctx) -> AnyElement {
                 })
                 .when_some(error, |this, (kind, source)| {
                     this.child(
-                        div()
-                            .id(SharedString::from(format!("live-warning:{}", folder.id)))
-                            .a11y_button(rows::error_text(kind, source))
-                            .aria_description("Resolves the warning")
-                            .on_click(send(
-                                x.sink,
-                                LiveCommand::FixError {
-                                    folder: folder.id.clone(),
-                                },
-                            ))
-                            .child(glyph(
-                                sf("exclamationmark.triangle.fill", Icon::WarningFill),
-                                10.,
-                                18.,
-                                x.colors.pending,
-                                SymbolWeight::Regular,
-                            )),
+                        TabControl::icon(
+                            SharedString::from(format!("live-warning:{}", folder.id)),
+                            rows::error_text(kind, source),
+                            18.,
+                        )
+                        .aria_description("Resolves the warning")
+                        .on_click(header_action(
+                            x.sink,
+                            LiveCommand::FixError {
+                                folder: folder.id.clone(),
+                            },
+                        ))
+                        .child(glyph(
+                            sf("exclamationmark.triangle.fill", Icon::WarningFill),
+                            10.,
+                            18.,
+                            x.colors.pending,
+                            SymbolWeight::Regular,
+                        )),
                     )
                 })
                 .into_any_element()
         });
         let over = IconButton::new(row_id("live-refresh", &folder.id), Icon::Reload, c.p)
-            .glyph(10.)
-            .square(SLOT, 6.)
-            .color(p.icon)
-            .fills(p.toolbar_hover, p.toolbar_pressed)
+            .size(icon_button::S)
             .tooltip(tip, c.p)
-            .on_click({
-                let sink = Rc::clone(x.sink);
-                move |_, w, cx| {
-                    cx.stop_propagation();
-                    sink(refresh.clone(), w, cx);
-                }
-            })
+            .on_click(header_action(x.sink, refresh))
             .into_any_element();
         HoverSwap {
             key: key.clone(),
@@ -1116,17 +1001,19 @@ fn header(x: &Ctx) -> AnyElement {
             );
         }
     };
-    div()
-        .id(row_id("live-header", &folder.id))
+    let header = TabControl::action(
+        row_id("live-header", &folder.id),
+        folder.name.clone(),
+        sidebar::row_height(),
+        GROUP_INNER_RADIUS,
+    );
+    header
+        .aria_expanded(!collapsed)
         .debug_selector(|| "live-folder-header".into())
         .relative()
         .flex_none()
-        .h(px(sidebar::row_height()))
         .pl(px(sidebar::ROW_CONTENT_LEFT))
         .pr(px(sidebar::ROW_TRAILING))
-        .rounded(px(GROUP_INNER_RADIUS))
-        .flex()
-        .items_center()
         .on_hover({
             let redraw = crate::window::panes::redraw_part();
             crate::sidebar::scroll_hold::held_hover(
@@ -1151,7 +1038,7 @@ fn header(x: &Ctx) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .h(px(c.points(18.)))
+                .h(px(c.points(line_height::PROSE_BODY)))
                 .ml(px(TITLE_GAP))
                 .flex()
                 .items_center()
@@ -1164,10 +1051,10 @@ fn header(x: &Ctx) -> AnyElement {
                             fade_label(
                                 SharedString::from(folder.name.clone()),
                                 group_title_color(c.look.dark, c.look.high_contrast),
-                                c.points(13.),
+                                c.points(type_size::body()),
                             )
                             .weight(FontWeight::MEDIUM)
-                            .line_height(c.points(18.))
+                            .line_height(c.points(line_height::PROSE_BODY))
                             .hug(),
                         ),
                 ),
@@ -1286,6 +1173,7 @@ pub fn live_folder_block(
         active_indicator: None,
         header: header(&x),
         members,
+        flat: None,
         first_gap: [0.0, 0.0],
         fold_sides: (BOX_PAD, BOX_PAD),
         pad_bottom: Some(PAD),
@@ -1335,22 +1223,36 @@ pub fn pinned_list(
         .collect();
     let folded = (!pinned.is_empty() || !shown.is_empty())
         && crate::sidebar::clear_divider::pinned_collapsed(c, profile);
-    let active = c.active;
-    let kept = |slot: usize| match active {
-        None => false,
-        Some(tab) if slot < pinned.len() => pinned[slot].tab_ids().contains(&tab.id),
-        Some(tab) => tab.live_item.as_ref().is_some_and(|live| {
-            folders
-                .get(usize::MAX - slot)
-                .is_some_and(|(folder, _)| folder.id == live.folder_id)
-        }),
+    let kept = if folded {
+        let active = c.active.map(|tab| &tab.id);
+        let live = c.active.and_then(|tab| {
+            let item = tab.live_item.as_ref()?;
+            shown
+                .iter()
+                .find(|(folder, _)| folder.id == item.folder_id)
+                .map(|(_, slot)| (*slot, &tab.id))
+        });
+        live.or_else(|| {
+            pinned
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, entry)| Some((slot, entry.most_recent_tab(active)?)))
+                .max_by_key(|(_, tab)| (Some(&tab.id) == active, tab.last_active_at))
+                .filter(|(_, tab)| {
+                    Some(&tab.id) == active || !ardia_state::closed::is_closed_pin(c.state, &tab.id)
+                })
+                .map(|(slot, tab)| (slot, &tab.id))
+        })
+    } else {
+        None
     };
+    let kept_id = kept.map(|(_, id)| id);
     let (placed, tail_from) = place_live(entries, &shown);
     let trailing: HashSet<usize> = placed[tail_from..].iter().copied().collect();
     let slots: Vec<usize> = placed
         .into_iter()
         .filter(|slot| *slot < pinned.len() || folders.get(usize::MAX - slot).is_some())
-        .filter(|slot| !folded || kept(*slot))
+        .filter(|slot| !folded || kept.is_some_and(|(index, _)| index == *slot))
         .collect();
     if slots.is_empty() {
         return None;
@@ -1359,14 +1261,16 @@ pub fn pinned_list(
     let sink = crate::live::feed::sink_for(&c.window.id, c.emit, c.host);
     let window = c.window.id.as_str();
     let everything = crate::sidebar::drag::needs_every_row(window);
-    let moving = crate::sidebar::motion_rows(c);
+    let mut moving = crate::sidebar::motion_rows(c);
     let items: Vec<crate::primitives::virtual_list::VirtualItem> = slots
         .iter()
         .map(|&slot| {
             if slot < pinned.len() {
                 crate::primitives::virtual_list::VirtualItem::new(
                     crate::sidebar::entry_key(&pinned[slot]),
-                    crate::sidebar::model::entry_height(c.state, window, &pinned[slot]),
+                    crate::sidebar::model::with_folded_pin_kept(kept_id, || {
+                        crate::sidebar::model::entry_height(c.state, window, &pinned[slot])
+                    }),
                 )
             } else {
                 let folder = &folders[usize::MAX - slot].0;
@@ -1388,7 +1292,7 @@ pub fn pinned_list(
         .items(items)
         .gap(ardia_theme::layout::sidebar::row_gap())
         .keep(crate::sidebar::active_entry_key(c))
-        .keep(moving.keys)
+        .keep(std::mem::take(&mut moving.keys))
         .keep(room_holder)
         .viewport_hint(viewport_hint)
         .render_all(everything)
@@ -1396,7 +1300,9 @@ pub fn pinned_list(
         .render(|ix, _| {
             let slot = slots[ix];
             if slot < pinned.len() {
-                crate::sidebar::group_list::entry(c, &pinned[slot])
+                crate::sidebar::model::with_folded_pin_kept(kept_id, || {
+                    crate::sidebar::group_list::entry(c, &pinned[slot], &moving)
+                })
             } else {
                 let (folder, data) = &folders[usize::MAX - slot];
                 let folder = folder.clone();
@@ -1405,7 +1311,18 @@ pub fn pinned_list(
                 let block = crate::window::parts::sidebar_part(
                     c,
                     SharedString::from(format!("live-folder:{}", folder.id)),
-                    (now_millis() / 1000) as u64,
+                    (now_millis() / 1000) as u64
+                        ^ crate::window::parts::tab_deps(
+                            c.window
+                                .tab_ids
+                                .iter()
+                                .filter_map(|id| c.state.tabs.get(id))
+                                .filter(|tab| {
+                                    tab.live_item
+                                        .as_ref()
+                                        .is_some_and(|item| item.folder_id == folder.id)
+                                }),
+                        ),
                     crate::sidebar::tab_row::list_in_motion(c),
                     move |c| live_folder_block(c, &folder, &data, &sink),
                 );
@@ -1428,7 +1345,7 @@ pub fn pinned_list(
 #[cfg(test)]
 mod ui_tests {
     use super::rows::fixtures::{folder, pr};
-    use super::rows::{FetchState, FolderKind, Section, Status};
+    use super::rows::{FetchState, FolderKind, PrBadge, Section, Status};
     use super::*;
     use crate::tests::support::Browser;
     use gpui::TestAppContext;
@@ -1453,6 +1370,36 @@ mod ui_tests {
         assert_eq!(
             completion_glyph(Completion::Closed, &colors).0.symbol,
             "xmark.circle.fill"
+        );
+    }
+
+    #[gpui::test]
+    fn refreshing_a_busy_folder_does_not_toggle_its_header(cx: &mut TestAppContext) {
+        use crate::mock::HostCall;
+        use ardia_state::live::LiveCommand as Command;
+        let mut f = folder(FolderKind::PullRequests);
+        f.after = Some(None);
+        let data = FolderData {
+            status: Some(Status {
+                state: FetchState::Updating,
+                last_fetch: Some(0),
+                error: None,
+            }),
+            ..Default::default()
+        };
+        let browser = Browser::open_with(cx, |host| host.set_live_folder(f, data));
+        browser.redraw(cx);
+        browser.host.take_calls();
+        browser.click(cx, "live-folder-spinner");
+        let calls = browser.host.calls();
+        assert!(calls.contains(&HostCall::Live(Command::Refresh {
+            folder: "lf".into(),
+            manual: true
+        })));
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, HostCall::Live(Command::SetCollapsed { .. })))
         );
     }
 

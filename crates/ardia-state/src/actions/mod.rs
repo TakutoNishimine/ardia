@@ -44,6 +44,7 @@ mod placement;
 mod profile_moves;
 mod profile_ops;
 mod rearrange;
+mod reduce;
 mod reopen;
 mod shared_ungroup;
 mod split_ops;
@@ -55,6 +56,7 @@ mod tidy_ops;
 mod tile_folders;
 mod top_app_mirror;
 mod window_ops;
+mod window_placement;
 
 use crate::omnibox::url::same_page;
 pub use action::{Action, GroupPatch, GroupPlace, NewTab, PageUpdate, ProfileLane, ProfilePatch};
@@ -119,6 +121,7 @@ pub struct Tx<'a> {
     pub(crate) out: Outcome,
     sidebar_moves: HashSet<TabId>,
     window_restore: Option<WindowRestore>,
+    batch_tail: Option<(TabId, usize)>,
     noted_tabs: HashSet<TabId>,
     noted_tabs_len: usize,
     noted_groups: HashSet<GroupId>,
@@ -195,6 +198,7 @@ impl<'a> Tx<'a> {
             out: Outcome::default(),
             sidebar_moves: HashSet::new(),
             window_restore: None,
+            batch_tail: None,
             noted_tabs: HashSet::new(),
             noted_tabs_len: 0,
             noted_groups: HashSet::new(),
@@ -524,6 +528,11 @@ impl<'a> Tx<'a> {
                     w.auto_hide_tabs = Some(!hidden)
                 })
                 .map(|_| ())
+            }
+            Action::SetLastTabKeepsWindow { keeps } => {
+                self.s.last_tab_keeps_window = keeps;
+                self.out.changes.note(Topics::LIVE, true);
+                Ok(())
             }
             Action::SetSidebarPeeking { window, peeking } => self
                 .edit_window(&window, Topics::CHROME, |w| {
@@ -1020,35 +1029,6 @@ impl BrowserState {
         }
         self.refresh_frozen_count();
         self
-    }
-
-    pub fn reduce(
-        &self,
-        action: Action,
-        now: Millis,
-        ids: &IdGen,
-    ) -> Result<(BrowserState, Outcome), ActionError> {
-        if let Action::TearOffTabs { tabs, frame } = &action {
-            return self.tear_off(tabs, *frame, now, ids);
-        }
-        let activation = self.is_fast_activate(&action);
-        let mut next = self.clone();
-        let mut tx = Tx::new(&mut next, now, ids);
-        if self.is_fast_live_update(&action) {
-            let out = tx.run_live_update(action)?;
-            return Ok((next, out));
-        }
-        let clear_origins = tx.affected_origin_tabs(&action);
-        tx.run(action)?;
-        tx.clear_split_origins_for(&clear_origins);
-        let out = std::mem::take(&mut tx.out);
-        if activation && out.changes.tabs.len() == 1 && out.changes.cosmetic_only {
-            let out = next.finish_settling(self, now, out, true);
-            return Ok((next, out));
-        }
-        let moved = std::mem::take(&mut tx.sidebar_moves);
-        let restore = tx.window_restore;
-        Ok(next.settled_with(self, now, ids, Some(out), &moved, restore))
     }
 
     fn tear_off(

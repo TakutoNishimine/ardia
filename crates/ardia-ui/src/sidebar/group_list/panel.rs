@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ardia_state::group_panel::{PanelTab, by_recent_use, group_tab_ids, matching_rows};
 use ardia_state::{BrowserState, TabId};
 use ardia_theme::layout::panel;
+use ardia_theme::tokens::radius;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
     ScrollHandle, SharedString, Styled, Subscription, Window, div, prelude::*,
@@ -11,7 +13,9 @@ use gpui::{
 use crate::host_data::ago;
 use crate::look::{Look, Palette};
 use crate::msg::{Emit, Msg};
-use crate::primitives::favicon::{Favicon, render_favicon};
+use crate::primitives::favicon::{
+    Favicon, render_favicon, resolve_tab_favicon, tab_favicon_with_pending,
+};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::scale::{points, px};
@@ -20,8 +24,8 @@ pub const WIDTH: f32 = 264.0;
 const SEARCH_PLACEHOLDER: &str = "Search Tabs";
 pub const SEARCH_GLYPH: f32 = 13.0;
 pub const SEARCH_GLYPH_BOX: f32 = 16.0;
-pub const SEARCH_GAP: f32 = 6.0;
-pub const SEARCH_TEXT_INSET: f32 = 2.0;
+pub const SEARCH_GAP: f32 = ardia_theme::tokens::space::S;
+pub const SEARCH_TEXT_INSET: f32 = ardia_theme::tokens::space::XXS;
 pub fn search_font() -> f32 {
     ardia_theme::tokens::TypeSize::Title.points()
 }
@@ -42,13 +46,13 @@ pub fn detail_line() -> f32 {
     ardia_theme::tokens::TypeSize::Caption.line_height()
 }
 
-pub const TEXT_PAD: f32 = 6.0;
+pub const TEXT_PAD: f32 = ardia_theme::tokens::space::S;
 pub const SEARCH_ROW: f32 = 44.0;
 pub const ROW: f32 = 44.0;
 pub const MAX_ROWS: usize = 7;
 pub const LIST_PAD: f32 = panel::INSET - (ROW - panel::ICON_SLOT) / 2.0;
-pub const SEPARATOR: f32 = 0.5 + panel::SEPARATOR_GAP * 2.0;
-pub const BORDER: f32 = 0.5;
+pub const SEPARATOR: f32 = crate::primitives::tokens::border::DIVIDER + panel::SEPARATOR_GAP * 2.0;
+pub const BORDER: f32 = crate::primitives::controls::POPOVER_BORDER;
 
 pub fn list_height(count: usize) -> f32 {
     LIST_PAD * 2.0 + count.clamp(1, MAX_ROWS) as f32 * ROW
@@ -93,9 +97,50 @@ pub fn panel_rows(state: &BrowserState, group: &str) -> Vec<PanelTab> {
     )
 }
 
+#[derive(Default)]
+pub struct PanelFavicons {
+    pub(crate) shown: HashMap<TabId, Favicon>,
+    pub(crate) pending: Vec<Arc<ardia_state::tabs::Tab>>,
+}
+
+impl PanelFavicons {
+    pub(super) fn for_rows(
+        rows: &[PanelTab],
+        state: &BrowserState,
+        host: &dyn crate::UiHost,
+    ) -> Self {
+        let mut icons = Self::default();
+        for tab in rows.iter().filter_map(|row| state.tab(row.id.as_str())) {
+            let (favicon, pending) = tab_favicon_with_pending(tab);
+            if pending {
+                icons.pending.push(Arc::clone(tab));
+            }
+            let shown = resolve_tab_favicon(
+                favicon,
+                &tab.url,
+                tab.live.engine_tab_id.is_some(),
+                host,
+                &tab.profile_id,
+            );
+            icons.shown.insert(tab.id.clone(), shown);
+        }
+        icons
+    }
+
+    fn refresh_pending(&mut self) {
+        self.pending.retain(|tab| {
+            let (favicon, pending) = tab_favicon_with_pending(tab);
+            if matches!(favicon, Favicon::Image(_)) {
+                self.shown.insert(tab.id.clone(), favicon);
+            }
+            pending
+        });
+    }
+}
+
 pub struct GroupPanel {
     all: Vec<PanelTab>,
-    favicons: HashMap<TabId, Favicon>,
+    favicons: PanelFavicons,
     input: Entity<TextInput>,
     query: String,
     selected: usize,
@@ -114,7 +159,7 @@ pub struct GroupPanel {
 impl GroupPanel {
     pub fn build(
         rows: Vec<PanelTab>,
-        favicons: HashMap<TabId, Favicon>,
+        favicons: PanelFavicons,
         emit: Emit,
         look: (Palette, Option<Look>),
         card: (String, TabId),
@@ -172,7 +217,7 @@ impl GroupPanel {
     pub fn refresh(
         &mut self,
         rows: Vec<PanelTab>,
-        favicons: HashMap<TabId, Favicon>,
+        favicons: PanelFavicons,
         look: (Palette, Option<Look>),
         cx: &mut Context<Self>,
     ) {
@@ -360,7 +405,7 @@ impl GroupPanel {
     }
 
     fn favicon(&self, tab: &TabId) -> Option<&Favicon> {
-        self.favicons.get(tab)
+        self.favicons.shown.get(tab)
     }
 }
 
@@ -382,6 +427,7 @@ pub(crate) fn now_millis() -> i64 {
 impl Render for GroupPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_card(window, cx);
+        self.favicons.refresh_pending();
         let p = self.p;
         let rows = self.shown();
         let current = self.selected.min(rows.len().saturating_sub(1));
@@ -408,7 +454,7 @@ impl Render for GroupPanel {
                 panel_height(self.all.len()) + 2.0 * BORDER,
             )
         };
-        crate::primitives::controls::hover_glass_panel("group-panel", p.glass, panel::RADIUS, &p)
+        crate::primitives::controls::hover_glass_panel("group-panel", p.glass, radius::card(), &p)
             .debug_selector(|| "group-panel".into())
             .w(px(WIDTH))
             .h(px(panel_h))
@@ -451,14 +497,7 @@ impl Render for GroupPanel {
                             .child(self.search_field()),
                     ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .mx(px(panel::INSET))
-                    .my(px(panel::SEPARATOR_GAP))
-                    .h(px(0.5))
-                    .bg(p.divider),
-            )
+            .child(crate::primitives::controls::separator(&p))
             .child(
                 div()
                     .id("group-panel-list")
@@ -486,61 +525,60 @@ impl Render for GroupPanel {
                         let id = row.id.clone();
                         let debug_id = row.id.clone();
                         let favicon = self.favicon(&row.id).cloned();
-                        div()
-                            .id(SharedString::from(format!("group-panel-row:{}", row.id)))
-                            .debug_selector(move || format!("group-panel-row:{debug_id}"))
-                            .flex_none()
-                            .min_h(px(ROW))
-                            .mx(px(panel::ROW_INSET))
-                            .px(px(panel::ROW_PADDING))
-                            .rounded(px(panel::ROW_RADIUS))
-                            .flex()
-                            .items_center()
-                            .gap(px(panel::ICON_GAP))
-                            .when(selected, |this| this.bg(p.row_selected))
-                            .hover(move |style| style.bg(p.menu_hover))
-                            .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
-                                if *hovered && panel.selected != i {
-                                    panel.selected = i;
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |panel, _, window, cx| {
+                        crate::primitives::list::ListRow::surface(
+                            SharedString::from(format!("group-panel-row:{}", row.id)),
+                            row.title.clone(),
+                            panel::row_radius(),
+                            cx.listener(move |panel, _, window, cx| {
                                 panel.choose(id.clone(), window, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(panel::ICON_SLOT))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .children(favicon.map(|f| render_favicon(&f, 16., &p))),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .py(px(TEXT_PAD))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(title_size()))
-                                            .line_height(px(title_line()))
-                                            .text_color(p.text)
-                                            .truncate()
-                                            .child(row.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(detail_size()))
-                                            .line_height(px(detail_line()))
-                                            .text_color(p.text_secondary)
-                                            .truncate()
-                                            .child(ago(self.now, row.used_at)),
-                                    ),
-                            )
+                            }),
+                        )
+                        .debug_selector(move || format!("group-panel-row:{debug_id}"))
+                        .min_h(px(ROW))
+                        .mx(px(panel::ROW_INSET))
+                        .px(px(panel::ROW_PADDING))
+                        .gap(px(panel::ICON_GAP))
+                        .when(selected, |this| this.bg(p.row_selected))
+                        .hover(move |style| style.bg(p.menu_hover))
+                        .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
+                            if *hovered && panel.selected != i {
+                                panel.selected = i;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(panel::ICON_SLOT))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .children(favicon.map(|f| render_favicon(&f, 16., &p))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px(TEXT_PAD))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(title_size()))
+                                        .line_height(px(title_line()))
+                                        .text_color(p.text)
+                                        .truncate()
+                                        .child(row.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(detail_size()))
+                                        .line_height(px(detail_line()))
+                                        .text_color(p.text_secondary)
+                                        .truncate()
+                                        .child(ago(self.now, row.used_at)),
+                                ),
+                        )
                     })),
             )
     }

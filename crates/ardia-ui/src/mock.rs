@@ -1,3 +1,5 @@
+mod menus;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -65,6 +67,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
+    HapticAlignment,
     RaiseWindow(WindowId),
     Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
@@ -118,6 +121,7 @@ pub enum HostCall {
     },
     StopFinding(TabId),
     DevTools(TabId),
+    DevToolsTool(TabId, crate::host::DevToolsTool),
     DevToolsPanel(TabId, crate::host::DevToolsPanel),
     JumpToSelection(TabId),
     AppCommand {
@@ -312,6 +316,7 @@ pub struct Staged {
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub program_control_note: Option<String>,
+    pub official_installing: Vec<String>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
     pub app_icon_note: Option<&'static str>,
@@ -379,6 +384,8 @@ struct Recorded {
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
+    #[cfg(feature = "preview")]
+    pin_dialog: Option<WindowId>,
     extensions: Vec<ExtensionItem>,
     extension_new_tab_page: Option<String>,
     extension_new_tab_tabs: HashMap<TabId, String>,
@@ -389,9 +396,9 @@ struct Recorded {
     imports: u64,
     sync: SyncStatus,
     browsers: Option<Vec<crate::host_data::ImportBrowser>>,
-    favicons: HashMap<String, Arc<Image>>,
+    favicons: HashMap<String, Arc<gpui::RenderImage>>,
     artworks: HashMap<String, Arc<Image>>,
-    page_favicons: HashMap<String, Arc<Image>>,
+    page_favicons: HashMap<String, Arc<gpui::RenderImage>>,
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
     backdrop: Option<Arc<gpui::RenderImage>>,
     retired_backdrops: Vec<Arc<gpui::RenderImage>>,
@@ -410,9 +417,7 @@ struct Recorded {
     settings_revision: u64,
     settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
     profile_flags: HashMap<ProfileId, crate::host::ProfileFlags>,
-    menu_pick: Option<Option<String>>,
-    held_menus: Option<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
-    native_menu_open: bool,
+    menus: menus::Menus,
     popover_events:
         Option<futures::channel::mpsc::UnboundedSender<crate::native_popover::PopoverEvent>>,
     prompt_answer: Option<Option<String>>,
@@ -589,13 +594,13 @@ impl MockUiHost {
     pub fn close_menu(&self, keys_up: bool) {
         let mut recorded = self.recorded.lock();
         recorded.switcher_keys_up = keys_up;
-        recorded.native_menu_open = false;
+        recorded.menus.native_menu_open = false;
         drop(recorded);
         self.signal.emit(HostTopics::MENU_CLOSED);
     }
 
     pub fn set_native_menu_open(&self, open: bool) {
-        self.recorded.lock().native_menu_open = open;
+        self.recorded.lock().menus.native_menu_open = open;
     }
 
     pub fn note_launch(&self) {
@@ -1172,10 +1177,6 @@ impl MockUiHost {
         self.recorded.lock().downloads = downloads;
     }
 
-    pub fn set_menu_pick(&self, pick: Option<Option<String>>) {
-        self.recorded.lock().menu_pick = pick;
-    }
-
     pub fn set_native_popovers(&self, on: bool) {
         *self.native_popovers.lock() = on;
     }
@@ -1183,34 +1184,6 @@ impl MockUiHost {
     pub fn popover_event(&self, event: crate::native_popover::PopoverEvent) {
         if let Some(events) = &self.recorded.lock().popover_events {
             let _ = events.unbounded_send(event);
-        }
-    }
-
-    pub fn hold_menus(&self) {
-        self.recorded.lock().held_menus = Some(Vec::new());
-    }
-
-    pub fn resolve_menu(&self, pick: Option<String>) -> bool {
-        let sender = {
-            let mut recorded = self.recorded.lock();
-            let sender = recorded
-                .held_menus
-                .as_mut()
-                .and_then(|held| (!held.is_empty()).then(|| held.remove(0)));
-            if recorded
-                .held_menus
-                .as_ref()
-                .is_none_or(|held| held.is_empty())
-            {
-                recorded.native_menu_open = false;
-            }
-            sender
-        };
-        if let Some(sender) = sender {
-            let _ = sender.send(pick);
-            true
-        } else {
-            false
         }
     }
 
@@ -1255,7 +1228,7 @@ impl MockUiHost {
         self.recorded.lock().inkers.insert(url.to_owned(), inker);
     }
 
-    pub fn set_favicon_image(&self, url: &str, image: Arc<Image>) {
+    pub fn set_favicon_image(&self, url: &str, image: Arc<gpui::RenderImage>) {
         self.recorded.lock().favicons.insert(url.to_owned(), image);
     }
 
@@ -1263,7 +1236,7 @@ impl MockUiHost {
         self.recorded.lock().artworks.insert(url.to_owned(), image);
     }
 
-    pub fn set_page_favicon(&self, page: &str, image: Arc<Image>) {
+    pub fn set_page_favicon(&self, page: &str, image: Arc<gpui::RenderImage>) {
         self.recorded
             .lock()
             .page_favicons
@@ -1393,6 +1366,10 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Live(command));
     }
 
+    fn haptic_alignment(&self) {
+        self.record(HostCall::HapticAlignment);
+    }
+
     fn take_user_zooms(&self, window_id: &WindowId) -> Vec<TabId> {
         let mut recorded = self.recorded.lock();
         let (taken, kept) = std::mem::take(&mut recorded.user_zooms)
@@ -1435,6 +1412,11 @@ impl UiHost for MockUiHost {
 
     fn program_control_note(&self) -> Option<String> {
         self.staged().program_control_note
+    }
+
+    fn official_install_progress(&self, name: String) -> Option<crate::host::OfficialInstallPhase> {
+        let installing = self.staged().official_installing.contains(&name);
+        installing.then_some(crate::host::OfficialInstallPhase::Installing)
     }
 
     fn stop_program_control(&self) {
@@ -1689,20 +1671,12 @@ impl UiHost for MockUiHost {
         let (answer, reply) = futures::channel::oneshot::channel();
         let result = {
             let mut recorded = self.recorded.lock();
-            match recorded.official_failure.clone() {
-                Some(reason) => Err(reason),
-                None => {
-                    if let Some(plugin) = recorded
-                        .official_plugins
-                        .iter_mut()
-                        .flatten()
-                        .find(|p| p.name == name)
-                    {
-                        plugin.state = crate::host::OfficialPluginState::Installed;
-                    }
-                    Ok(())
-                }
+            let result = recorded.official_failure.clone().map_or(Ok(()), Err);
+            let plugins = recorded.official_plugins.iter_mut().flatten();
+            for plugin in plugins.filter(|p| result.is_ok() && p.name == name) {
+                plugin.state = crate::host::OfficialPluginState::Installed;
             }
+            result
         };
         if result.is_ok() {
             self.signal.emit(crate::host_data::HostTopics::PLUGINS);
@@ -1917,6 +1891,7 @@ impl UiHost for MockUiHost {
                 all,
             }),
             HostCommand::StopFinding(tab) => self.record(HostCall::StopFinding(tab)),
+            HostCommand::DevToolsTool(tab, tool) => self.record(HostCall::DevToolsTool(tab, tool)),
             HostCommand::ToggleDevTools(tab) => self.record(HostCall::DevTools(tab)),
             HostCommand::ShowDevToolsPanel(tab, panel) => {
                 self.record(HostCall::DevToolsPanel(tab, panel))
@@ -2111,6 +2086,11 @@ impl UiHost for MockUiHost {
         })
     }
 
+    #[cfg(feature = "preview")]
+    fn pin_dialog_open(&self, window_id: &WindowId) -> bool {
+        self.recorded.lock().pin_dialog.as_ref() == Some(window_id)
+    }
+
     fn extension_command(&self, command: crate::host::ExtensionCommand) {
         use crate::host::ExtensionCommand;
         match command {
@@ -2178,8 +2158,14 @@ impl UiHost for MockUiHost {
             ExtensionCommand::Move { .. }
             | ExtensionCommand::ToggleSidePanel { .. }
             | ExtensionCommand::CloseSidePanel(_)
-            | ExtensionCommand::ResolveInstall { .. }
-            | ExtensionCommand::SetPinDialog { .. } => {}
+            | ExtensionCommand::ResolveInstall { .. } => {}
+            #[cfg(feature = "preview")]
+            ExtensionCommand::SetPinDialog { window, open } => {
+                self.recorded.lock().pin_dialog = open.then_some(window);
+                self.signal.emit(HostTopics::EXTENSIONS);
+            }
+            #[cfg(not(feature = "preview"))]
+            ExtensionCommand::SetPinDialog { .. } => {}
         }
     }
 
@@ -2536,7 +2522,7 @@ impl UiHost for MockUiHost {
         crate::sync_api::answered(answer)
     }
 
-    fn favicon_image(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+    fn favicon_image(&self, _profile: &ProfileId, url: &str) -> Option<Arc<gpui::RenderImage>> {
         self.recorded.lock().favicons.get(url).cloned()
     }
 
@@ -2573,7 +2559,7 @@ impl UiHost for MockUiHost {
         self.recorded.lock().inkers.get(url).cloned()
     }
 
-    fn page_favicon(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+    fn page_favicon(&self, _profile: &ProfileId, url: &str) -> Option<Arc<gpui::RenderImage>> {
         self.recorded.lock().page_favicons.get(url).cloned()
     }
 
@@ -2702,25 +2688,39 @@ impl UiHost for MockUiHost {
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
         let (answer, reply) = futures::channel::oneshot::channel();
         let mut recorded = self.recorded.lock();
-        if let Some(held) = recorded.held_menus.as_mut() {
+        if let Some(held) = recorded.menus.held_menus.as_mut() {
             held.push(answer);
-            recorded.native_menu_open = true;
+            recorded.menus.native_menu_open = true;
             recorded.calls.push(HostCall::ShowMenu(items));
             return Some(reply);
         }
-        let pick = recorded.menu_pick.clone()?;
+        let pick = recorded.menus.menu_pick.clone()?;
         recorded.calls.push(HostCall::ShowMenu(items));
         let _ = answer.send(pick);
         Some(reply)
     }
 
+    fn show_popup_menu(
+        &self,
+        items: Vec<NativeMenuItem>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
+        #[cfg(all(feature = "preview", target_os = "macos"))]
+        if self.recorded.lock().menus.preview_popups {
+            return Some(menus::show_popup(items, _bounds));
+        }
+        self.show_menu(items)
+    }
+
     fn native_menus(&self) -> bool {
         let recorded = self.recorded.lock();
-        recorded.menu_pick.is_some() || recorded.held_menus.is_some()
+        recorded.menus.preview_popups
+            || recorded.menus.menu_pick.is_some()
+            || recorded.menus.held_menus.is_some()
     }
 
     fn native_menu_open(&self) -> bool {
-        self.recorded.lock().native_menu_open
+        self.recorded.lock().menus.native_menu_open
     }
 
     fn native_popovers(&self) -> bool {
@@ -2754,10 +2754,11 @@ impl UiHost for MockUiHost {
 
     fn prompt_in_window(
         &self,
-        window: WindowId,
+        _: WindowId,
         prompt: crate::host::TextPrompt,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
-        let _ = window;
         let answer = self.recorded.lock().prompt_answer.clone()?;
         self.record(HostCall::Prompt(prompt));
         let (tx, reply) = futures::channel::oneshot::channel();

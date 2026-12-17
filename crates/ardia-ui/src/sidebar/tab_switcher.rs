@@ -1,3 +1,5 @@
+use crate::primitives::theme_bridge::hsla;
+use ardia_theme::tokens::SPECULAR;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,25 +34,25 @@ pub const SHOW_AFTER: Duration = Duration::from_millis(140);
 pub const DECK_HOVER_SLOP: f32 = 24.0;
 pub const CARD: f32 = 168.0;
 pub const SHOT_ASPECT: f32 = 1.6;
-pub const GAP: f32 = 4.0;
-pub const PAD: f32 = 8.0;
+pub const GAP: f32 = ardia_theme::tokens::space::XS;
+pub const PAD: f32 = ardia_theme::tokens::space::M;
 pub const LABEL: f32 = 30.0;
-pub const LABEL_GAP: f32 = 6.0;
-pub const LABEL_INSET: f32 = 2.0;
-pub const CARD_INSET: f32 = 4.0;
+pub const LABEL_GAP: f32 = ardia_theme::tokens::space::S;
+pub const LABEL_INSET: f32 = ardia_theme::tokens::space::XXS;
+pub const CARD_INSET: f32 = ardia_theme::tokens::space::XS;
 pub const WINDOW_MARGIN: f32 = 80.0;
 pub const MAX_CARDS: usize = 7;
-pub const PANEL_RADIUS: f32 = 18.0;
-pub const CARD_RADIUS: f32 = 12.0;
-pub const PREVIEW_RADIUS: f32 = 8.0;
+pub const PANEL_RADIUS: f32 = ardia_theme::tokens::radius::PANEL;
+pub const CARD_RADIUS: f32 = ardia_theme::tokens::radius::CARD;
+pub const PREVIEW_RADIUS: f32 = ardia_theme::tokens::radius::CONTROL;
 pub const RING_FOCUSED: f32 = 2.0;
 pub const RING_REST: f32 = 1.0;
 pub const ICON_PREVIEW: f32 = 30.0;
 pub const ICON_LABEL: f32 = 13.0;
 pub const ICON_GLOBE: f32 = 12.0;
-pub const PANE_GAP: f32 = 2.0;
-pub const PANE_RADIUS: f32 = 4.0;
-pub const PANE_LABEL_GAP: f32 = 10.0;
+pub const PANE_GAP: f32 = ardia_theme::tokens::space::XXS;
+pub const PANE_RADIUS: f32 = ardia_theme::tokens::radius::BADGE;
+pub const PANE_LABEL_GAP: f32 = ardia_theme::tokens::space::ML;
 pub fn title_size() -> f32 {
     crate::primitives::tokens::type_size::small()
 }
@@ -58,8 +60,8 @@ pub const LIST_WIDTH: f32 = 380.0;
 pub const LIST_ROW: f32 = 40.0;
 pub const LIST_MAX_ROWS: usize = 8;
 pub const LIST_ICON: f32 = 16.0;
-pub const LIST_GAP: f32 = 10.0;
-pub const LIST_INSET: f32 = 10.0;
+pub const LIST_GAP: f32 = ardia_theme::tokens::space::ML;
+pub const LIST_INSET: f32 = ardia_theme::tokens::space::ML;
 pub const LIST_LINE_GAP: f32 = 1.0;
 pub const STALE_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
 pub const PICTURE_LOOK_AHEAD: usize = 2;
@@ -141,7 +143,7 @@ pub fn revealed_offset(index: usize, offset: f32, viewport: f32, size: f32, stri
 }
 
 pub fn is_light(color: [f32; 3]) -> bool {
-    ardia_theme::RgbaColor::new(color[0], color[1], color[2], 1.0).is_light()
+    ardia_theme::RgbaColor::from(color).is_light()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1264,7 +1266,7 @@ fn backdrop(c: &Chrome, tab: &Tab, colors: &SwitcherColors) -> (Hsla, Hsla) {
         .filter(|_| !tab.url.is_empty());
     match theme {
         Some(color) => {
-            let fill = crate::primitives::theme_bridge::hsla(color).opacity(1.0);
+            let fill = hsla(color).opacity(1.0);
             let rgb = gpui::Rgba::from(fill);
             let icon = if is_light([rgb.r, rgb.g, rgb.b]) {
                 colors.on_page
@@ -1286,58 +1288,7 @@ fn backdrop(c: &Chrome, tab: &Tab, colors: &SwitcherColors) -> (Hsla, Hsla) {
     }
 }
 
-pub(crate) fn render_tab_glyph(c: &Chrome, tab: &Tab, side: f32, color: Hsla) -> AnyElement {
-    tab_glyph(c, tab, side, color)
-}
-
-pub(crate) fn highlight_on_move_handler(
-    window_key: Arc<str>,
-    tab: TabId,
-) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
-    highlight_on_move(window_key, tab)
-}
-
-pub(crate) fn pick_on_click_handler(
-    window_key: Arc<str>,
-    tab: TabId,
-    overflows: bool,
-    emit: Emit,
-) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
-    pick_on_click(window_key, tab, overflows, emit)
-}
-
-pub(crate) fn deck_wheel_handler(
-    key: Arc<str>,
-    content: f32,
-    viewport: f32,
-) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
-    wheel(key, false, content, viewport)
-}
-
-pub(crate) fn render_pane_shot(
-    c: &Chrome,
-    tab: &Tab,
-    colors: &SwitcherColors,
-    picture: Option<std::sync::Arc<gpui::RenderImage>>,
-    radius: f32,
-) -> gpui::Div {
-    pane_shot(c, tab, colors, picture, radius)
-}
-
-pub(crate) fn pane_label_ink(tab: &Tab, entry: &TabId, colors: &SwitcherColors) -> Hsla {
-    pane_ink(tab, entry, colors)
-}
-
-pub(crate) fn render_pane_label(
-    c: &Chrome,
-    tab: &Tab,
-    ink: Hsla,
-    colors: &SwitcherColors,
-) -> AnyElement {
-    pane_label(c, tab, ink, colors)
-}
-
-fn tab_glyph(c: &Chrome, tab: &Tab, side: f32, color: Hsla) -> AnyElement {
+pub(crate) fn tab_glyph(c: &Chrome, tab: &Tab, side: f32, color: Hsla) -> AnyElement {
     if tab.url.is_empty() && tab.custom_icon.is_none() {
         return div()
             .size(px(side))
@@ -1350,7 +1301,7 @@ fn tab_glyph(c: &Chrome, tab: &Tab, side: f32, color: Hsla) -> AnyElement {
     crate::primitives::favicon::render_favicon(&c.favicon(tab), side, c.p)
 }
 
-fn highlight_on_move(
+pub(crate) fn highlight_on_move(
     window_key: Arc<str>,
     tab: TabId,
 ) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
@@ -1394,18 +1345,6 @@ fn highlight_on_move(
     }
 }
 
-fn pick_on_click(
-    window_key: Arc<str>,
-    tab: TabId,
-    overflows: bool,
-    emit: Emit,
-) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
-    move |_, window, cx| {
-        cx.stop_propagation();
-        pick_entry(&window_key, &tab, overflows, &emit, window, cx);
-    }
-}
-
 fn pick_entry(
     window_key: &str,
     tab: &TabId,
@@ -1432,13 +1371,13 @@ fn pick_entry(
     emit.send(Msg::command(COMMIT_ID), window, cx);
 }
 
-pub(crate) fn pick_on_press_handler(
+pub(crate) fn pick_on_press(
     window_key: Arc<str>,
     tab: TabId,
     overflows: bool,
     emit: Emit,
-) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
-    move |_, window, cx| pick_entry(&window_key, &tab, overflows, &emit, window, cx)
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    move |window, cx| pick_entry(&window_key, &tab, overflows, &emit, window, cx)
 }
 
 #[derive(Clone, Copy)]
@@ -1453,7 +1392,7 @@ fn note_pick(overflows: bool) {
     }
 }
 
-fn wheel(
+pub(crate) fn wheel(
     key: Arc<str>,
     list: bool,
     content: f32,
@@ -1529,7 +1468,7 @@ fn wheel(
     }
 }
 
-fn pane_shot(
+pub(crate) fn pane_shot(
     c: &Chrome,
     tab: &Tab,
     colors: &SwitcherColors,
@@ -1561,7 +1500,7 @@ fn pane_shot(
         })
 }
 
-fn pane_ink(tab: &Tab, entry: &TabId, colors: &SwitcherColors) -> Hsla {
+pub(crate) fn pane_ink(tab: &Tab, entry: &TabId, colors: &SwitcherColors) -> Hsla {
     rgba(if tab.id == *entry {
         colors.title
     } else {
@@ -1581,7 +1520,7 @@ fn pictured_panes(state: &BrowserState, window: &str, entry: &TabId) -> Vec<TabI
         .collect()
 }
 
-fn pane_label(c: &Chrome, tab: &Tab, ink: Hsla, colors: &SwitcherColors) -> AnyElement {
+pub(crate) fn pane_label(c: &Chrome, tab: &Tab, ink: Hsla, colors: &SwitcherColors) -> AnyElement {
     let debug_id = tab.id.clone();
     div()
         .debug_selector(move || format!("switcher-pane-label:{debug_id}"))
@@ -1672,27 +1611,26 @@ fn list_row(
     let Pick { focused, overflows } = pick;
     let emit = c.emit.clone();
     let debug_id = entry.clone();
-    div()
-        .id(SharedString::from(format!("switcher-row:{entry}")))
-        .debug_selector(move || format!("switcher-row:{debug_id}"))
-        .h(px(LIST_ROW))
-        .px(px(LIST_INSET))
-        .rounded(px(CARD_RADIUS))
-        .flex()
-        .items_center()
-        .gap(px(LIST_GAP))
-        .when(focused, |this| this.bg(rgba(colors.focus_fill)))
-        .on_mouse_move(highlight_on_move(Arc::clone(window_key), entry.clone()))
-        .on_mouse_down(
-            MouseButton::Left,
-            pick_on_click(Arc::clone(window_key), entry.clone(), overflows, emit),
-        )
-        .children(
-            panes
-                .iter()
-                .map(|pane| list_pane(c, pane, focused, pane_ink(pane, entry, colors), colors)),
-        )
-        .into_any_element()
+    crate::primitives::controls::PushButton::on_press(
+        SharedString::from(format!("switcher-row:{entry}")),
+        SharedString::from(crate::window::chrome::display_title(panes[0])),
+        pick_on_press(Arc::clone(window_key), entry.clone(), overflows, emit),
+    )
+    .debug_selector(move || format!("switcher-row:{debug_id}"))
+    .h(px(LIST_ROW))
+    .px(px(LIST_INSET))
+    .rounded(px(CARD_RADIUS))
+    .flex()
+    .items_center()
+    .gap(px(LIST_GAP))
+    .when(focused, |this| this.bg(rgba(colors.focus_fill)))
+    .on_mouse_move(highlight_on_move(Arc::clone(window_key), entry.clone()))
+    .children(
+        panes
+            .iter()
+            .map(|pane| list_pane(c, pane, focused, pane_ink(pane, entry, colors), colors)),
+    )
+    .into_any_element()
 }
 
 fn deck_picture_range(
@@ -1783,17 +1721,13 @@ impl Element for SwitcherGlassLayer {
         _cx: &mut App,
     ) {
         let corner_radii = gpui::Corners::all(self.radius).clamp_radii_for_quad_size(bounds.size);
-        if window.composites_liquid_glass() {
-            window.paint_liquid_glass(gpui::PaintLiquidGlass {
-                id: crate::primitives::glass_states::glass_id(id),
-                bounds,
-                corner_radius: corner_radii.top_left,
-                tint: Some(self.tint),
-                style: gpui::LiquidGlassStyle::Regular,
-                group_id: None,
-                alpha: 1.0,
-                triangle: None,
-            });
+        if crate::primitives::glass::paint_regular_glass_plate(
+            id,
+            bounds,
+            corner_radii.top_left,
+            self.tint,
+            window,
+        ) {
             return;
         }
         let (top_sheen, bottom_sheen, rim_top, rim_bottom) = if self.dark {
@@ -1806,8 +1740,8 @@ impl Element for SwitcherGlassLayer {
             corner_radii,
             gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(gpui::white().opacity(top_sheen), 0.0),
-                gpui::linear_color_stop(gpui::white().opacity(bottom_sheen), 1.0),
+                gpui::linear_color_stop(hsla(SPECULAR).opacity(top_sheen), 0.0),
+                gpui::linear_color_stop(hsla(SPECULAR).opacity(bottom_sheen), 1.0),
             ),
             gpui::Edges::default(),
             gpui::transparent_black(),
@@ -1842,8 +1776,8 @@ impl Element for SwitcherGlassLayer {
                 path,
                 gpui::linear_gradient(
                     135.0,
-                    gpui::linear_color_stop(gpui::white().opacity(rim_top), 0.0),
-                    gpui::linear_color_stop(gpui::white().opacity(rim_bottom), 1.0),
+                    gpui::linear_color_stop(hsla(SPECULAR).opacity(rim_top), 0.0),
+                    gpui::linear_color_stop(hsla(SPECULAR).opacity(rim_bottom), 1.0),
                 ),
             );
         }
@@ -1912,19 +1846,15 @@ impl Element for SwitcherThemeBackdrop {
     ) {
         let corner_radii = gpui::Corners::all(self.radius).clamp_radii_for_quad_size(bounds.size);
         let radius = corner_radii.top_left;
-        if window.composites_visual_effects() {
-            window.paint_visual_effect(gpui::PaintVisualEffect {
-                id: crate::primitives::glass_states::glass_id(id),
-                bounds,
-                corner_radii,
-                material: self.backdrop.material,
-                blending: gpui::VisualEffectBlending::WithinWindow,
-                state: gpui::VisualEffectState::Active,
-                emphasized: true,
-                appearance: self.backdrop.appearance,
-                layers: Some(std::sync::Arc::new(self.backdrop.layers)),
-                triangle: None,
-            });
+        if crate::primitives::glass::paint_theme_backdrop(
+            id,
+            bounds,
+            corner_radii,
+            self.backdrop.material,
+            self.backdrop.appearance,
+            self.backdrop.layers,
+            window,
+        ) {
         } else {
             window.paint_quad(
                 gpui::fill(bounds, Hsla::from(self.vibrancy)).corner_radii(corner_radii),
@@ -1995,7 +1925,9 @@ fn switcher_panel(
                     crate::primitives::glass::PANEL_GLASS_ID,
                 )),
                 radius: px(PANEL_RADIUS),
-                tint: gpui::Rgba::from(c.p.glass_panel_tint),
+                tint: gpui::Rgba::from(
+                    crate::primitives::glass::GlassRole::Command.tint(c.p.glass_panel_tint),
+                ),
                 dark: c.look.dark,
             });
         return crate::content::web_slot::page_hole_shell(shell, PANEL_RADIUS);

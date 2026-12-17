@@ -102,6 +102,20 @@ impl Tx<'_> {
         tab.live.opened_by_page = spec.by_page;
         tab.close_return_to = shown_top_app.filter(|_| tab.pin.is_none());
         tab.unseen = spec.background;
+        let adjacent = self.batch_tail.take().filter(|(tail, index)| {
+            spec.index.is_none()
+                && spec.after.as_ref() == Some(tail)
+                && w.tab_ids.get(*index) == Some(tail)
+                && !tab.pin.as_ref().is_some_and(TabPin::is_tile)
+                && self
+                    .s
+                    .tabs
+                    .get(tail)
+                    .is_some_and(|prev| prev.profile_id == profile && prev.pin == tab.pin)
+        });
+        if let Some((_, index)) = adjacent {
+            spec.index = Some(index + 1);
+        }
         let index =
             spec.index.unwrap_or_else(|| {
                 let same_profile =
@@ -132,6 +146,7 @@ impl Tx<'_> {
                     self.insertion_index(&w, &tab, spec.background)
                 }
             });
+        drop(w);
         Arc::make_mut(&mut self.s.tabs).insert(id.clone(), Arc::new(tab));
         self.note_tab(&id, Topics::TABS, false);
         if let Some(w) = self.window_mut(window) {
@@ -144,7 +159,11 @@ impl Tx<'_> {
         if let Some(opener) = opener {
             self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
         }
-        self.reorder_window(window);
+        if adjacent.is_some() {
+            self.batch_tail = Some((id.clone(), index));
+        } else {
+            self.reorder_window(window);
+        }
         if !spec.background {
             self.activate(&id);
             self.note_strip_detour(window, &profile, &id, spec.opener, shown_before);
@@ -1048,7 +1067,9 @@ impl Tx<'_> {
             return Vec::new();
         };
         let mut child_of: HashMap<&TabId, &GroupId> = HashMap::new();
-        if let Some(children) = children_of.get(group) {
+        if !g.collapsed
+            && let Some(children) = children_of.get(group)
+        {
             for child in children {
                 for id in &child.tab_ids {
                     child_of.insert(id, &child.id);
@@ -1069,10 +1090,6 @@ impl Tx<'_> {
         out
     }
 
-    fn entry_holds(&self, entry: &NumberedEntry, tab: &TabId) -> bool {
-        self.entry_tabs(entry).contains(tab)
-    }
-
     fn entry_tabs(&self, entry: &NumberedEntry) -> Vec<TabId> {
         match entry {
             NumberedEntry::Group(g) => self
@@ -1085,7 +1102,7 @@ impl Tx<'_> {
                 .s
                 .splits
                 .get(split)
-                .map(|s| s.tab_ids())
+                .map(|s| crate::tidy::split_row_panes_of(self.s, s))
                 .unwrap_or_default(),
             NumberedEntry::Tab(id) => vec![id.clone()],
         }
@@ -1214,14 +1231,19 @@ impl Tx<'_> {
                     }
                     return;
                 }
-                let mut held: Vec<TabId> = active.cloned().into_iter().collect();
-                held.extend(group.shown_tab_ids.clone().unwrap_or_default());
-                let kept: Vec<&NumberedEntry> = entries
-                    .iter()
-                    .filter(|e| held.iter().any(|t| self.entry_holds(e, t)))
+                let held: HashSet<&TabId> = active
+                    .into_iter()
+                    .chain(group.shown_tab_ids.iter().flatten())
                     .collect();
-                let on_screen: HashSet<TabId> =
-                    kept.iter().flat_map(|e| self.entry_tabs(e)).collect();
+                let mut on_screen = HashSet::new();
+                let mut kept = Vec::new();
+                for entry in &entries {
+                    let tabs = self.entry_tabs(entry);
+                    if tabs.iter().any(|tab| held.contains(tab)) {
+                        on_screen.extend(tabs);
+                        kept.push(entry);
+                    }
+                }
                 let members: Vec<TabId> = group
                     .tab_ids
                     .iter()

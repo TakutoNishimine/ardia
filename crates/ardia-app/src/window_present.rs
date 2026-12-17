@@ -14,10 +14,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn show_window_inactive(&self, window: &WindowId) {
-        if let (Some(engine_window), Some(engine)) = (self.engine_window(window), self.engine())
-            && let Err(problem) = engine.show_inactive(engine_window)
-        {
-            log::warn!("{window} didn't come on screen: {problem}");
+        if let (Some(engine_window), Some(engine)) = (self.engine_window(window), self.engine()) {
+            match engine.show_inactive(engine_window) {
+                Ok(()) => flush_ca_transaction(),
+                Err(problem) => log::warn!("{window} didn't come on screen: {problem}"),
+            }
         }
     }
 }
@@ -246,13 +247,7 @@ mod tests {
             }
         }
 
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("w9301-present"),
         ));
         let mock = Arc::new(MockBrowserEngine::started());

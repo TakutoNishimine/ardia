@@ -1,3 +1,5 @@
+mod traffic_lights;
+
 use crate::content::held_viewport::HeldPageSpans;
 use crate::window::caption_buttons::WindowFrame;
 use ardia_state::model::EffectiveLayout;
@@ -6,10 +8,10 @@ use ardia_theme::layout::{PageFrame, lights, sidebar, tab_strip, toolbar};
 pub use ardia_theme::layout::DEFAULT_WINDOW_CORNER_RADIUS as WINDOW_CORNER_RADIUS;
 
 pub const ARC_FIELD_ROW: f32 = 34.0;
-pub const ARC_FIELD_GAP: f32 = 6.0;
+pub const ARC_FIELD_GAP: f32 = ardia_theme::tokens::space::S;
 pub const PEEK_OVERRUN: f32 = 12.0;
 pub const RESIZE_HANDLE: f32 = 8.0;
-pub const STRIP_PEEK_PAD: f32 = 8.0;
+pub const STRIP_PEEK_PAD: f32 = ardia_theme::tokens::space::M;
 pub const STRIP_PEEK_HEIGHT: f32 = tab_strip::ITEM_HEIGHT + STRIP_PEEK_PAD * 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -514,7 +516,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         });
     let reachable_spot =
         light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
-    let visible_lights = reachable_spot.filter(|_| !input.full_screen);
+    let visible_lights = traffic_lights::placement(input, lights_center, reachable_spot);
     let on_screen_spot = reachable_spot.filter(|spot| {
         crate::window::caption_buttons::controls_on_screen(
             *spot,
@@ -697,25 +699,46 @@ pub fn little_ardia_frame_drag_rects(
 }
 
 #[cfg(test)]
-pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
-    chrome_layout(LayoutInput {
-        width: 1360.0,
-        height: 860.0,
-        layout: EffectiveLayout::ArcSidebar,
-        inset: 8.0,
-        sidebar_width: 190.0,
-        trailing,
-        dock: 0.0,
-        peek,
-        compact: false,
-        full_screen: false,
-        titled_by_desktop: false,
-        page_full_screen: false,
-        has_sidebar: true,
-        field_hidden: false,
-        window_radius: WINDOW_CORNER_RADIUS,
-        window_edge_radius: WINDOW_CORNER_RADIUS,
-    })
+pub(crate) use fixtures::floating_for_tests;
+
+#[cfg(test)]
+mod fixtures {
+    use super::*;
+
+    impl LayoutInput {
+        pub(crate) fn for_tests(layout: EffectiveLayout) -> LayoutInput {
+            LayoutInput {
+                width: 1200.0,
+                height: 800.0,
+                layout,
+                inset: 9.0,
+                sidebar_width: 236.0,
+                trailing: false,
+                dock: 0.0,
+                peek: 0.0,
+                compact: false,
+                full_screen: false,
+                titled_by_desktop: false,
+                page_full_screen: false,
+                has_sidebar: true,
+                field_hidden: false,
+                window_radius: WINDOW_CORNER_RADIUS,
+                window_edge_radius: WINDOW_CORNER_RADIUS,
+            }
+        }
+    }
+
+    pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
+        chrome_layout(LayoutInput {
+            width: 1360.0,
+            height: 860.0,
+            inset: 8.0,
+            sidebar_width: 190.0,
+            trailing,
+            peek,
+            ..LayoutInput::for_tests(EffectiveLayout::ArcSidebar)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -782,20 +805,10 @@ mod tests {
         LayoutInput {
             width: 1512.0,
             height: 949.0,
-            layout,
             inset,
             sidebar_width: 190.0,
-            trailing: false,
             dock: 1.0,
-            peek: 0.0,
-            compact: false,
-            full_screen: false,
-            titled_by_desktop: false,
-            page_full_screen: false,
-            has_sidebar: true,
-            field_hidden: false,
-            window_radius: WINDOW_CORNER_RADIUS,
-            window_edge_radius: WINDOW_CORNER_RADIUS,
+            ..LayoutInput::for_tests(layout)
         }
     }
 
@@ -1024,12 +1037,12 @@ mod tests {
         assert_eq!(layout.card.x, 9.0);
         assert_eq!(layout.card.right(), 1512.0 - 190.0);
         assert_eq!(layout.sidebar.map(|s| s.x), Some(1322.0));
-        assert_eq!(layout.lights, Some([1322.0 + 25.0, 30.0]));
+        assert_eq!(layout.controls, Some([1322.0 + 25.0, 30.0]));
         trailing.dock = 0.5;
         let sliding = chrome_layout(trailing);
         let sidebar = sliding.sidebar.expect("half docked");
         assert_eq!(sidebar.x, 1322.0 + 95.0);
-        assert_eq!(sliding.lights, Some([sidebar.x + 25.0, 30.0]));
+        assert_eq!(sliding.controls, Some([sidebar.x + 25.0, 30.0]));
     }
 
     #[test]

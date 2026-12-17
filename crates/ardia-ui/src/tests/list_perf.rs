@@ -9,7 +9,7 @@ use gpui::Focusable;
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
 use serde_json::json;
 
-use super::support::{Browser, active_profile as profile, open_settings as settings};
+use super::support::{Browser, OpenWindow, active_profile as profile, open_settings as settings};
 use crate::UiHost;
 use crate::mock::MockUiHost;
 use crate::settings::SettingsWindowView;
@@ -43,6 +43,74 @@ fn frame_cost(cx: &mut TestAppContext, window: AnyWindowHandle) -> Duration {
 
 fn report(name: &str, n: usize, cost: Duration) {
     println!("PERF\t{name}\t{n}\t{:.1}", cost.as_secs_f64() * 1e6);
+}
+
+#[gpui::test]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in sidebar timing measurement, #9472"]
+fn list_perf_favicon(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let completed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = completed.clone();
+    cx.update(|cx| {
+        crate::primitives::favicon::start_data_uri_decoder(cx, move |_, _| {
+            seen.set(seen.get() + 1);
+        });
+    });
+    let browser = Browser::open(cx);
+    cx.simulate_window_resize(
+        browser.handle.into(),
+        gpui::size(gpui::px(1200.), gpui::px(4600.)),
+    );
+    cx.run_until_parked();
+    for i in 0..100u8 {
+        let uri = if i % 2 == 0 {
+            format!(
+                "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='#{i:02x}20dc'/></svg>"
+            )
+        } else {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(32, 32, image::Rgba([i, 32, 220, 255]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+            )
+        };
+        let tab = browser
+            .host
+            .store()
+            .dispatch(Action::NewTab {
+                window: browser.window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some(format!("https://site{i}.example/")),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        browser.host.dispatch(Action::UpdatePage {
+            tab,
+            update: ardia_state::PageUpdate {
+                favicon: Some(Some(uri)),
+                ..Default::default()
+            },
+        });
+    }
+    let start = Instant::now();
+    browser.update(cx, |view, window, cx| {
+        view.on_store(ardia_state::Topics::ALL, window, cx);
+    });
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        report("sidebar", 100, start.elapsed());
+    })
+    .unwrap();
+    assert_eq!(completed.get(), 0);
+    cx.run_until_parked();
+    assert_eq!(completed.get(), 100);
 }
 
 fn download(i: usize) -> Download {
@@ -136,19 +204,16 @@ fn tab_menu_case(cx: &mut TestAppContext, tabs: usize) -> Duration {
         browser.new_tab(cx, &format!("https://site{i}.example/"));
     }
     let tab = browser.active();
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(
-                crate::msg::Msg::Menu(Some((
-                    crate::msg::MenuTarget::Tab(tab),
-                    gpui::point(gpui::px(400.), gpui::px(60.)),
-                ))),
-                window,
-                cx,
-            )
-        })
-        .expect("open");
+    browser.update(cx, |view, window, cx| {
+        view.handle(
+            crate::msg::Msg::Menu(Some((
+                crate::msg::MenuTarget::Tab(tab),
+                gpui::point(gpui::px(400.), gpui::px(60.)),
+            ))),
+            window,
+            cx,
+        )
+    });
     browser.redraw(cx);
     frame_cost(cx, browser.handle.into())
 }
@@ -165,11 +230,9 @@ fn settings_profile(host: &MockUiHost) -> ProfileId {
 
 fn send(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, command: &str) {
     let command = gpui::SharedString::from(command.to_owned());
-    handle
-        .update(cx, |view, window, cx| {
-            view.handle(crate::msg::Msg::Command(command), window, cx)
-        })
-        .expect("open");
+    handle.with_view(cx, |view, window, cx| {
+        view.handle(crate::msg::Msg::Command(command), window, cx)
+    });
     cx.run_until_parked();
 }
 
@@ -217,27 +280,23 @@ fn extensions_case(cx: &mut TestAppContext, n: usize) -> Duration {
         SettingsQuery::Extensions(profile),
         json!({ "extensions": rows }),
     );
-    handle
-        .update(cx, |view, _, cx| {
-            view.go_to(crate::settings::rows::Pane::Profiles, cx);
-            view.reveal("profiles.extensions", cx)
-        })
-        .expect("open");
+    handle.with_view(cx, |view, _, cx| {
+        view.go_to(crate::settings::rows::Pane::Profiles, cx);
+        view.reveal("profiles.extensions", cx)
+    });
     cx.run_until_parked();
     frame_cost(cx, handle.into())
 }
 
 fn pane_case(cx: &mut TestAppContext, pane: &str) -> Duration {
     let (_, handle) = settings(cx);
-    handle
-        .update(cx, |view, _, cx| {
-            let pane = crate::settings::rows::Pane::ALL
-                .into_iter()
-                .find(|p| format!("{p:?}") == pane)
-                .unwrap();
-            view.go_to(pane, cx)
-        })
-        .expect("open");
+    handle.with_view(cx, |view, _, cx| {
+        let pane = crate::settings::rows::Pane::ALL
+            .into_iter()
+            .find(|p| format!("{p:?}") == pane)
+            .unwrap();
+        view.go_to(pane, cx)
+    });
     cx.run_until_parked();
     frame_cost(cx, handle.into())
 }
@@ -472,12 +531,9 @@ fn cold_omnibox(cx: &mut TestAppContext) -> Browser {
         profile: profile(&browser),
         entries,
     });
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.on_store(ardia_state::Topics::HISTORY, window, cx);
-        })
-        .unwrap();
+    browser.update(cx, |view, window, cx| {
+        view.on_store(ardia_state::Topics::HISTORY, window, cx);
+    });
     press_without_workers(&browser, cx, "cmd-t");
     cx.update_window(browser.handle.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
@@ -571,12 +627,9 @@ fn list_perf_tab_strip(cx: &mut TestAppContext) {
                     tabs: vec![ids[2].clone()],
                     last_closes_window: false,
                 });
-                browser
-                    .handle
-                    .update(cx, |view, w, cx| {
-                        view.on_store(ardia_state::Topics::ALL, w, cx)
-                    })
-                    .unwrap();
+                browser.update(cx, |view, w, cx| {
+                    view.on_store(ardia_state::Topics::ALL, w, cx)
+                });
             }
             let prior = scroll.offset().x;
             let elapsed = cx
@@ -611,7 +664,7 @@ fn list_perf_tab_strip(cx: &mut TestAppContext) {
                 samples.push(elapsed);
             }
             if close {
-                strip_motion::with(&browser.window, |m| assert_eq!(m.ghosts.len(), 1));
+                strip_motion::with(&browser.window, |m| assert!(!m.slides.is_empty()));
                 browser.act(
                     cx,
                     Action::NewTab {

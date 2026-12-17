@@ -353,8 +353,6 @@ class AndroidSync(
 
     val canSend: Boolean get() = session != null
 
-    val pairedOnDisk: Boolean get() = pairingStore.file.exists()
-
     suspend fun send(url: String, title: String, toDeviceId: String, profileSyncId: String, key: String = UUID.randomUUID().toString().lowercase()): Boolean {
         val current = session ?: return false
         return try {
@@ -705,7 +703,7 @@ class AndroidSync(
     private suspend fun openReceived(received: List<ReceivedTab>, current: SyncSession): List<ReceivedTabNotice> {
         if (received.isEmpty()) return emptyList()
         val ledger = io { SyncInboxLedger.load(ledgerFile) }
-        val held = store.tabs.snapshot().open.mapNotNullTo(HashSet()) { it.receivedKey }
+        val held = store.currentTabsSnapshot().open.mapNotNullTo(HashSet()) { it.receivedKey }
         val handled = ArrayList<ReceivedTab>()
         val opened = ArrayList<String>()
         val notices = ArrayList<ReceivedTabNotice>()
